@@ -46,7 +46,7 @@ display, FFprobe technical data, bounded fixed-profile H.264/AAC conversion,
 private HTTPS with login limiting, SQLite backup/restore, and a Windows launcher
 script. Linux unit and actual HTTP/HTTPS transcoding smoke tests passed.
 The table below defines broader product acceptance, not a claim of parity.
-0.3 adds prepared multi-quality HLS VOD, optional tested-at-startup hardware
+0.3 adds prepared 360p/720p/1080p HLS VOD and selectable 1080p progressive conversion, optional tested-at-startup hardware
 encoder profiles (physical GPU acceptance pending), local and embedded text subtitle tracks,
 local artwork, NFO fallback, periodic scan monitoring, and per-device session
 revocation. TV/DVR and iOS PWA are explicitly excluded. Remaining

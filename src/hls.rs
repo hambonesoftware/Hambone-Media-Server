@@ -245,7 +245,11 @@ pub(crate) async fn capabilities(
     authenticated(&state, &headers).await?;
     Ok(Json(HlsCapabilities {
         configured: state.transcoder.executable().is_ok(),
-        profiles: ["640x360-h264-aac", "1280x720-h264-aac", "1920x1080-h264-aac"],
+        profiles: [
+            "640x360-h264-aac",
+            "1280x720-h264-aac",
+            "1920x1080-h264-aac",
+        ],
         mode: "prepared-vod",
         max_jobs: MAX_JOBS,
         max_window_seconds: MAX_WINDOW_SECONDS,
@@ -796,16 +800,23 @@ fn manifest(root: &Path) -> ApiResult<Manifest> {
     // All renditions use identical 30-fps timing and closed four-second GOPs.
     for candidate in [&high, &fullhd] {
         if low.durations.len() != candidate.durations.len()
-            || low.durations.iter().zip(&candidate.durations).any(|(a, b)| (a - b).abs() > 0.1) {
+            || low
+                .durations
+                .iter()
+                .zip(&candidate.durations)
+                .any(|(a, b)| (a - b).abs() > 0.1)
+        {
             return Err(failed());
         }
     }
     let mut result = Manifest {
         master: String::from("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n"),
-        low, high, fullhd,
+        low,
+        high,
+        fullhd,
     };
     for p in PROFILES {
-        let (w,h) = p.resolution();
+        let (w, h) = p.resolution();
         let bandwidth = result.variant(p).bandwidth;
         result.master.push_str(&format!(
             "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={w}x{h},FRAME-RATE=30.000\n{}/index.m3u8\n",

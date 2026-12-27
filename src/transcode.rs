@@ -224,7 +224,12 @@ fn offset_seconds(ms: u64) -> String {
 fn arguments(path: &Path, start_ms: u64, encoder: Encoder) -> ApiResult<Vec<OsString>> {
     arguments_for_height(path, start_ms, encoder, 720)
 }
-fn arguments_for_height(path: &Path, start_ms: u64, encoder: Encoder, height: u16) -> ApiResult<Vec<OsString>> {
+fn arguments_for_height(
+    path: &Path,
+    start_ms: u64,
+    encoder: Encoder,
+    height: u16,
+) -> ApiResult<Vec<OsString>> {
     let (width, maxrate, bufsize) = match height {
         720 => (1280, "2500k", "5000k"),
         1080 => (1920, "5000k", "10000k"),
@@ -299,7 +304,7 @@ fn arguments_for_height(path: &Path, start_ms: u64, encoder: Encoder, height: u1
     );
     let settings = encoder.settings();
     for (i, setting) in settings.iter().enumerate() {
-        let value = if height == 1080 && i > 0 && settings[i-1] == "-b:v" {
+        let value = if height == 1080 && i > 0 && settings[i - 1] == "-b:v" {
             "4500k"
         } else {
             setting
@@ -311,11 +316,16 @@ fn arguments_for_height(path: &Path, start_ms: u64, encoder: Encoder, height: u1
         // encoder-selected; CPU x264 is explicitly constrained.
         args.extend(["-fpsmax", "30"].into_iter().map(OsString::from));
         if encoder == Encoder::Cpu {
-            args.extend(["-profile:v","main","-level:v","4.0"].into_iter().map(OsString::from));
+            args.extend(
+                ["-profile:v", "main", "-level:v", "4.0"]
+                    .into_iter()
+                    .map(OsString::from),
+            );
         }
     }
     let filter = format!("scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2");
-    args.extend([
+    args.extend(
+        [
             "-maxrate",
             maxrate,
             "-bufsize",
@@ -367,7 +377,12 @@ pub(crate) async fn stream(
     let path = authorized_media_path(&state, user.id, id).await?;
     let start_ms = options.start_ms.unwrap_or(0);
     let executable = state.transcoder.executable()?;
-    let args = arguments_for_height(&path, start_ms, state.transcoder.encoder, options.height.unwrap_or(720))?;
+    let args = arguments_for_height(
+        &path,
+        start_ms,
+        state.transcoder.encoder,
+        options.height.unwrap_or(720),
+    )?;
     // HEAD does not reserve or launch an encoder.
     if method == Method::HEAD {
         return reply(Body::empty());
@@ -525,12 +540,16 @@ mod tests {
 
     #[test]
     fn fullhd_options_are_bounded() {
-        assert!(arguments_for_height(Path::new("movie.mp4"),0,Encoder::Cpu,2160).is_err());
-        let args = arguments_for_height(Path::new("movie.mp4"),0,Encoder::Cpu,1080).unwrap();
-        assert!(args.windows(2).any(|p|p[0]=="-level:v" && p[1]=="4.0"));
-        assert!(args.windows(2).any(|p|p[0]=="-fpsmax" && p[1]=="30"));
-        assert!(args.windows(2).any(|p|p[0]=="-maxrate" && p[1]=="5000k"));
-        assert!(args.windows(2).any(|p|p[0]=="-vf" && p[1].to_string_lossy().contains("min(1920,iw)")));
+        assert!(arguments_for_height(Path::new("movie.mp4"), 0, Encoder::Cpu, 2160).is_err());
+        let args = arguments_for_height(Path::new("movie.mp4"), 0, Encoder::Cpu, 1080).unwrap();
+        assert!(args.windows(2).any(|p| p[0] == "-level:v" && p[1] == "4.0"));
+        assert!(args.windows(2).any(|p| p[0] == "-fpsmax" && p[1] == "30"));
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "-maxrate" && p[1] == "5000k"));
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "-vf" && p[1].to_string_lossy().contains("min(1920,iw)")));
     }
 
     #[test]
