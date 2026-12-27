@@ -712,7 +712,15 @@ fn router(state: AppState) -> Router {
 }
 fn router_with_security(state: AppState, policy: security::Security) -> Router {
     Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css)).route("/hls.js",get(hls_player_js))
-        .route("/api/health",get(||async{Json(serde_json::json!({"name":"Hambone Media Server","version":env!("CARGO_PKG_VERSION"),"api":1}))}))
+         .route("/api/health",get(||async{
+            let mut info=serde_json::json!({"name":"Hambone Media Server","version":env!("CARGO_PKG_VERSION"),"api":1});
+            // Local tray ownership nonce: distinguishes the exact child from an
+            // unrelated process if a listener wins the advisory bind race.
+            if let Ok(id)=std::env::var("HAMBONE_TRAY_INSTANCE"){
+                if id.len()==32&&id.bytes().all(|b|b.is_ascii_hexdigit()){info["tray_instance"]=id.into();}
+            }
+            Json(info)
+        }))
         .route("/api/auth/login",post(login)).route("/api/auth/me",get(me)).route("/api/auth/logout",post(logout))
         .route("/api/admin/scan",post(scan))
         .route("/api/admin/scan/status",get(catalog::scan_status)).route("/api/media",get(catalog::browse))

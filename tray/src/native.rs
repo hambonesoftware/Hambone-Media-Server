@@ -46,8 +46,7 @@ const ID_STATUS: usize = 103;
 const ID_EXIT: usize = 104;
 const START_LIMIT: Duration = Duration::from_secs(25);
 const STOP_LIMIT: Duration = Duration::from_secs(15);
-const ADDRESS: &str = "127.0.0.1:8096";
-const URL: &str = "http://127.0.0.1:8096/";
+
 const STOP_ENV: &str = "HAMBONE_TRAY_STOP_FILE";
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -200,6 +199,8 @@ enum Phase {
 }
 struct Controller {
     server: PathBuf,
+    port: u16,
+    instance: String,
     data: PathBuf,
     settings: PathBuf,
     log: PathBuf,
@@ -232,6 +233,8 @@ impl Controller {
         let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
         Ok(Self {
             server: dir.join("hambone-media-server.exe"),
+            port: crate::config::default_port(),
+            instance: String::new(),
             settings: data.join("launcher.json"),
             log: data.join("tray-server.log"),
             data,
@@ -313,19 +316,11 @@ impl Controller {
             );
             return;
         }
-        // Never take ownership of, shut down, or compete with an existing
-        // server or unrelated process. A successful bind check is advisory;
-        // the child also must independently bind before readiness.
-        if TcpListener::bind(ADDRESS).is_err() {
-            let why = if healthy() {
-                "Another Hambone server is using port 8096. The tray does not own it."
-            } else {
-                "Port 8096 is already in use. Stop the other program and retry."
-            };
-            self.fail(hwnd, why);
-            return;
-        }
         if !self.settings.is_file() {
+            if healthy(crate::config::default_port(), None) {
+                self.fail(hwnd,"An independently launched Hambone is using default port 8096. Stop it before first-run tray setup.");
+                return;
+            }
             if allow_setup {
                 self.setup(hwnd);
             } else {
@@ -333,7 +328,30 @@ impl Controller {
             }
             return;
         }
-        let settings = match Settings::read(&self.settings).and_then(|s| s.args(&self.data)) {
+        let mut config = match Settings::read(&self.settings) {
+            Ok(s) => s,
+            Err(e) => {
+                self.fail(hwnd, e);
+                return;
+            }
+        };
+        if TcpListener::bind(("127.0.0.1", config.port)).is_err() && healthy(config.port, None) {
+            self.port = config.port;
+            self.fail(
+                hwnd,
+                format!(
+                    "Another Hambone server is using port {}. This tray does not own it.",
+                    config.port
+                ),
+            );
+            return;
+        }
+        if let Err(e) = config.select_available_port(&self.settings) {
+            self.fail(hwnd, e);
+            return;
+        }
+        self.port = config.port;
+        let settings = match config.args(&self.data) {
             Ok(a) => a,
             Err(e) => {
                 self.fail(hwnd, e);
@@ -387,10 +405,18 @@ impl Controller {
                 return;
             }
         };
+        use rand::RngCore;
+        let mut nonce = [0u8; 16];
+        if rand::rngs::OsRng.try_fill_bytes(&mut nonce).is_err() {
+            self.fail(hwnd, "Could not obtain a secure tray instance identifier.");
+            return;
+        }
+        self.instance = nonce.iter().map(|b| format!("{b:02x}")).collect();
         let mut command = Command::new(&self.server);
         command
             .args(settings)
             .env(STOP_ENV, &marker)
+            .env("HAMBONE_TRAY_INSTANCE", &self.instance)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
@@ -505,10 +531,14 @@ impl Controller {
         }
         let now = Instant::now();
         match self.phase {
-            Phase::Starting if healthy() => {
+            Phase::Starting if healthy(self.port, Some(&self.instance)) => {
                 self.deadline = None;
                 self.last_health = now;
-                self.update(hwnd, Phase::Running, "Running at localhost:8096");
+                self.update(
+                    hwnd,
+                    Phase::Running,
+                    format!("Running at localhost:{}", self.port),
+                );
             }
             Phase::Starting if self.deadline.is_some_and(|d| now >= d) => {
                 self.fail_after_stop = true;
@@ -518,10 +548,10 @@ impl Controller {
                 if now.saturating_duration_since(self.last_health) >= Duration::from_secs(3) =>
             {
                 self.last_health = now;
-                let status = if healthy() {
-                    "Running at localhost:8096"
+                let status = if healthy(self.port, Some(&self.instance)) {
+                    format!("Running at localhost:{}", self.port)
                 } else {
-                    "Running, health check not responding"
+                    "Running, health check not responding".to_string()
                 };
                 if self.status != status {
                     self.update(hwnd, Phase::Running, status);
@@ -563,7 +593,7 @@ impl Controller {
         }
     }
     fn open(&self, hwnd: HWND) {
-        if !healthy() {
+        if self.phase != Phase::Running || !healthy(self.port, Some(&self.instance)) {
             message(
                 hwnd,
                 "The local server is not ready. Use Start or Status first.",
@@ -572,7 +602,7 @@ impl Controller {
             return;
         }
         let verb = wide("open");
-        let url = wide(URL);
+        let url = wide(format!("http://127.0.0.1:{}/", self.port));
         let result = unsafe {
             ShellExecuteW(
                 hwnd,
@@ -592,7 +622,7 @@ impl Controller {
         }
     }
     fn show_status(&self, hwnd: HWND) {
-        message(hwnd,&format!("{}\n\nLocal dashboard: {URL}\n\nLocal settings: {}\nLocal server log: {}\n\nThe tray only controls the server it starts.",self.status,self.settings.display(),self.log.display()),MB_OK|MB_ICONINFORMATION);
+        message(hwnd,&format!("{}\n\nLocal dashboard: http://127.0.0.1:{}/\n\nLocal settings: {}\nLocal server log: {}\n\nThe tray only controls the server it starts.",self.status,self.port,self.settings.display(),self.log.display()),MB_OK|MB_ICONINFORMATION);
     }
     fn menu(&mut self, hwnd: HWND) {
         let menu = unsafe { CreatePopupMenu() };
@@ -667,8 +697,8 @@ impl Drop for Controller {
     }
 }
 
-fn healthy() -> bool {
-    let addr: SocketAddr = ADDRESS.parse().expect("constant loopback address");
+fn healthy(port: u16, expected: Option<&str>) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let Ok(mut tcp) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
         return false;
     };
@@ -682,7 +712,12 @@ fn healthy() -> bool {
         return false;
     }
     if tcp
-        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n")
+        .write_all(
+            format!(
+                "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
         .is_err()
     {
         return false;
@@ -707,8 +742,10 @@ fn healthy() -> bool {
         return false;
     };
     head.starts_with("HTTP/1.1 200 ")
-        && serde_json::from_str::<serde_json::Value>(body)
-            .is_ok_and(|v| v["name"] == "Hambone Media Server")
+        && serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| {
+            v["name"] == "Hambone Media Server"
+                && expected.is_none_or(|id| v["tray_instance"] == id)
+        })
 }
 
 // UI state lives exclusively on the message-loop thread. RefCell::try_borrow_mut

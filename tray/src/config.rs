@@ -9,6 +9,8 @@ use std::{
 #[derive(Debug, Deserialize)]
 pub struct Settings {
     media: PathBuf,
+    #[serde(default = "default_port")]
+    pub port: u16,
     #[serde(default)]
     ffmpeg: Option<PathBuf>,
     #[serde(default)]
@@ -17,6 +19,9 @@ pub struct Settings {
     encoder: String,
     #[serde(default, rename = "scanInterval")]
     scan_interval: u32,
+}
+pub fn default_port() -> u16 {
+    8096
 }
 fn cpu() -> String {
     "cpu".to_string()
@@ -40,6 +45,9 @@ impl Settings {
         let mut value: Self = serde_json::from_slice(bytes).map_err(|_| {
             "Invalid launcher.json; edit or move it aside to run setup again.".to_string()
         })?;
+        if value.port == 0 {
+            return Err("Configured port must be 1-65535.".into());
+        }
         // PowerShell wizard writes empty strings when optional tool paths are skipped.
         if value
             .ffmpeg
@@ -64,6 +72,40 @@ impl Settings {
             return Err("Hardware encoder requires FFmpeg.".into());
         }
         Ok(value)
+    }
+    pub fn select_available_port(&mut self, path: &Path) -> Result<(), String> {
+        if std::net::TcpListener::bind(("127.0.0.1", self.port)).is_ok() {
+            return Ok(());
+        }
+        // Probe a free IPv4 loopback port; the actual server must bind it
+        // independently, so a race still fails safely without touching listeners.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|e| e.to_string())?
+            .take(65537)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 65536 {
+            return Err("launcher.json exceeds limit.".into());
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+                .map_err(|e| e.to_string())?;
+        value
+            .as_object_mut()
+            .ok_or("Invalid launcher settings")?
+            .insert("port".into(), port.into());
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing config directory")?)
+                .map_err(|e| e.to_string())?;
+        serde_json::to_writer_pretty(&mut tmp, &value).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(path).map_err(|e| e.to_string())?;
+        self.port = port;
+        Ok(())
     }
     pub fn args(&self, data: &Path) -> Result<Vec<OsString>, String> {
         if !self.media.is_absolute() || !self.media.is_dir() {
@@ -108,7 +150,7 @@ impl Settings {
             "--bind".into(),
             "127.0.0.1".into(),
             "--port".into(),
-            "8096".into(),
+            self.port.to_string().into(),
         ]);
         Ok(args)
     }
@@ -140,6 +182,27 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|pair| pair[0] == "--port" && pair[1] == "8096"));
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied_port = occupied.local_addr().unwrap().port();
+        std::fs::write(
+            &cfg,
+            serde_json::json!({"media":folder,"port":occupied_port,"other":"preserved"})
+                .to_string(),
+        )
+        .unwrap();
+        let mut settings = Settings::read(&cfg).unwrap();
+        settings.select_available_port(&cfg).unwrap();
+        assert_ne!(settings.port, occupied_port);
+        assert_eq!(Settings::read(&cfg).unwrap().port, settings.port);
+        assert!(settings
+            .args(&folder)
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair[0] == "--port" && pair[1] == settings.port.to_string().as_str()));
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
+        assert_eq!(value["other"], "preserved");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", occupied_port)).is_ok());
         assert!(args
             .windows(2)
             .any(|pair| pair[0] == "--scan-interval-minutes" && pair[1] == "15"));

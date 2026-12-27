@@ -21,7 +21,7 @@ Right-click for Start Server, Stop Server, Open Dashboard, Status, and Exit.
 Double-click opens the local dashboard. The companion starts
 `hambone-media-server.exe` from the same folder, so both executables must be
 kept together. It controls only its own child, refuses to take over other
-processes using port 8096, defaults to loopback, and does not modify firewall,
+processes using the configured port (default 8096), chooses a free alternate for unrelated listeners, defaults to loopback, and does not modify firewall,
 router, Windows startup or services. Normal Stop/Exit requests graceful
 shutdown; after a 15-second drain timeout the managed process tree is stopped.
 Local settings and server log stay under `%LOCALAPPDATA%\HamboneMediaServer`.

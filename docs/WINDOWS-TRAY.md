@@ -9,14 +9,14 @@ notification-area icon (check the taskbar's hidden-icons menu if necessary)
 and starts the local Rust media server. Normal tray operation has no visible
 console. On the first run, the native Rust server's `setup` command opens a visible
 console to select the media folder, optional FFmpeg/FFprobe paths and
-encoder, scan interval, and create the first local admin account. After
+encoder, scan interval, and local dashboard port, and create the first local admin account. After
 successful setup the console exits and the tray automatically starts the
 hidden server. No PowerShell execution-policy override is needed. The
 bundled PowerShell script remains an optional manual setup/foreground fallback.
 
 Right-click the icon to:
 
-- **Open Dashboard**: launch the default browser at `http://127.0.0.1:8096/`
+- **Open Dashboard**: launch the default browser at the configured loopback URL (default `http://127.0.0.1:8096/`)
   after verifying the local health endpoint. Double-clicking the icon also opens it.
 - **Start Server**: start the existing configured local instance.
 - **Stop Server**: stop the server owned by this tray companion, retaining
@@ -40,11 +40,13 @@ of an initialized database still requires the documented migration procedure.
 The tray creates/replaces `tray-server.log` on each server start; it may
 contain private local paths or error information. Never publish it blindly.
 
-The tray explicitly binds loopback-only (127.0.0.1:8096); it does not
+The tray explicitly binds loopback-only (127.0.0.1, configurable port); it does not
 enable network sharing, firewall rules, router forwarding, startup at login,
 or a Windows service. Secure LAN operation is separately opt-in with the
 server CLI and trusted TLS, described in [SECURE-LAN.md](SECURE-LAN.md).
 No administrator privilege is required for normal local use.
+
+The first-run wizard suggests port 8096 if free, otherwise a free alternate. Existing launcher files without a port use 8096. If an unrelated program occupies the configured port, the tray automatically selects and persists a free alternate without stopping the other program. To choose a particular port later, stop the tray, edit the numeric `port` in launcher.json, and restart it. A recognized independently launched Hambone instance on the configured port is left alone; stop it yourself before starting the tray. The dashboard and status show the actual selected port. The manual PowerShell launcher reads and respects the same port; manually choose a different port in its setup or config if occupied. The native tray handles fallback automatically. A random per-launch health identifier prevents confusing an unrelated listener that wins the bind race with the child.
 
 A session-scoped mutex avoids duplicate companion windows. A preflight
 port bind and actual child health check avoid treating an independent

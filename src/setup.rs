@@ -4,6 +4,7 @@ use std::io::{self, Write};
 #[derive(Serialize)]
 struct LauncherSettings {
     media: PathBuf,
+    port: u16,
     ffmpeg: Option<PathBuf>,
     ffprobe: Option<PathBuf>,
     encoder: String,
@@ -107,8 +108,30 @@ pub fn run(conn: &mut Connection, data: &Path) -> anyhow::Result<()> {
         if interval > 1440 {
             bail!("Auto-scan interval must be 0-1440")
         }
+        let suggested = if std::net::TcpListener::bind(("127.0.0.1", 8096)).is_ok() {
+            8096
+        } else {
+            std::net::TcpListener::bind(("127.0.0.1", 0))?
+                .local_addr()?
+                .port()
+        };
+        let port = loop {
+            let input = prompt(&format!("Local dashboard port [{suggested}]: "))?;
+            let port = if input.is_empty() {
+                Some(suggested)
+            } else {
+                input.parse::<u16>().ok().filter(|p| *p > 0)
+            };
+            if let Some(p) = port {
+                if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                    break p;
+                }
+            }
+            println!("Choose an available local port (1-65535).");
+        };
         Some(LauncherSettings {
             media: root,
+            port,
             ffmpeg,
             ffprobe,
             encoder,

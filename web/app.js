@@ -13,7 +13,7 @@ async function api(path, options={}){
 }
 const run=fn=>async(...args)=>{try{await fn(...args);}catch(e){status(e.message);}};
 function makeButton(text,fn){const b=document.createElement("button");b.textContent=text;b.type="button";b.onclick=run(fn);return b;}
-function stopPlayer(){playEpoch++;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}hlsJob=null;playing=false;active=null;transcoded=false;transcodeStart=0;if(saveTimer)clearInterval(saveTimer);saveTimer=null;const v=$("video");v.pause();v.querySelectorAll("track").forEach(t=>t.remove());v.removeAttribute("src");v.load();$("photo").removeAttribute("src");$("photo").hidden=true;$("player-card").hidden=true;}
+function stopPlayer(){playEpoch++;playing=false;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}hlsJob=null;active=null;transcoded=false;transcodeStart=0;clearVideo($("video"));$("photo").removeAttribute("src");$("photo").hidden=true;$("player-card").hidden=true;}
 function loggedOut(){user=null;libraries=[];collectionIds=[];queue=[];queuePosition=-1;capabilities=null;hlsCapabilities=null;stopPlayer();$("dashboard").hidden=true;$("login").hidden=false;}
 async function showDashboard(profile){user=profile;$("identity").textContent=profile.username+(profile.admin?" · Administrator":" · Viewer");$("scan").hidden=!profile.admin;$("admin-panel").hidden=!profile.admin;$("login").hidden=true;$("dashboard").hidden=false;offset=0;
   capabilities=await api("/api/transcode/capabilities").catch(()=>null);
@@ -82,15 +82,16 @@ async function loadCollections(){
 async function saveProgress(){if(!active||!user||!playing||active.content_type.startsWith("image/"))return;const v=$("video");if(!Number.isFinite(v.currentTime)||!v.src)return;
   const duration=Number.isFinite(v.duration)?Math.max(0,Math.round(v.duration*1000)+transcodeStart):null;
   const pos=Math.max(0,Math.round(v.currentTime*1000)+transcodeStart);await api("/api/media/"+active.id+"/progress",{method:"PUT",body:JSON.stringify({position_ms:duration===null?pos:Math.min(pos,duration),duration_ms:duration,completed:v.ended&&!transcoded})});}
-async function loadSubtitles(item,video,offset=0){
-  video.querySelectorAll("track").forEach(t=>t.remove());
+async function loadSubtitles(item,video,offset=0,epoch=playEpoch){
   const [local,embedded]=await Promise.all([api("/api/media/"+item.id+"/subtitles").catch(()=>[]),api("/api/media/"+item.id+"/embedded-subtitles").catch(()=>[])]);
   const tracks=[...local,...embedded];
-  if(active!==item)return;
+  if(epoch!==playEpoch||active!==item)return;
+  video.querySelectorAll("track").forEach(t=>t.remove());
   for(const track of tracks){if(!track.url?.startsWith("/api/media/"+item.id+"/subtitles/")&&!track.url?.startsWith("/api/media/"+item.id+"/embedded-subtitles/"))continue;
     const t=document.createElement("track");t.kind="subtitles";t.label=track.label;t.srclang=track.language||"und";t.src=track.url+(offset?"?start_ms="+offset:"");video.append(t);
   }
 }
+function clearVideo(video){video.onloadedmetadata=null;video.pause();video.removeAttribute("src");video.querySelectorAll("track").forEach(t=>t.remove());video.load();if(saveTimer)clearInterval(saveTimer);saveTimer=null;}
 async function cancelHls(){
   playEpoch++;
   if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}
@@ -114,8 +115,9 @@ async function prepareHls(){
   const mse=window.Hls?.isSupported(),native=video.canPlayType("application/vnd.apple.mpegurl");
   if(!mse&&!native)throw Error("This browser cannot play adaptive HLS.");
   const audioStream=currentAudioStream();
-  await saveProgress().catch(()=>{});await cancelHls();
-  const epoch=playEpoch;playing=false;video.pause();video.removeAttribute("src");video.load();transcoded=true;transcodeStart=0;
+  const saved=saveProgress().catch(()=>{});playing=false;
+  const cancelled=cancelHls(),epoch=playEpoch;clearVideo(video);transcoded=true;transcodeStart=0;
+  await Promise.all([saved,cancelled]);if(epoch!==playEpoch||active!==item)return;
   $("prepare-hls").hidden=true;$("transcode").hidden=true;$("transcode-1080").hidden=true;$("cancel-hls").hidden=false;
   $("playback-mode").textContent="Preparing three quality renditions. Playback starts after all validate.";
   try {
@@ -134,33 +136,39 @@ async function prepareHls(){
     const url="/api/hls/"+job.job_id+"/master.m3u8";if(data.master_url!==url)throw Error("Invalid adaptive playlist response.");
     const progress=await api("/api/media/"+item.id+"/progress");
     if(epoch!==playEpoch||active!==item)return;
+    await loadSubtitles(item,video,0,epoch);if(epoch!==playEpoch||active!==item)return;
     video.onloadedmetadata=()=>{if(epoch===playEpoch&&active===item){if(progress.position_ms&&!progress.completed&&Number.isFinite(video.duration))video.currentTime=Math.min(progress.position_ms/1000,video.duration);playing=true;}};
     if(mse){
       hlsPlayer=new Hls({enableWorker:false,capLevelToPlayerSize:true});
       hlsPlayer.on(Hls.Events.MANIFEST_PARSED,()=>{if(epoch!==playEpoch)return;const q=$("quality");q.replaceChildren(new Option("Auto","-1"));hlsPlayer.levels.forEach((level,i)=>q.append(new Option(level.height+"p",String(i))));$("quality-label").hidden=false;});
       hlsPlayer.on(Hls.Events.ERROR,(_,info)=>{if(info.fatal&&epoch===playEpoch)status("Adaptive playback failed: "+info.type);});
       hlsPlayer.loadSource(url);hlsPlayer.attachMedia(video);
-    }else{video.src=url;video.load();}
-    await loadSubtitles(item,video,0);
+    }else{video.src=url;}
     $("playback-mode").textContent="Adaptive HLS · 360p / 720p / 1080p prepared · Auto selects quality where supported";
     if(saveTimer)clearInterval(saveTimer);saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
-  }catch(e){if(epoch===playEpoch){await cancelHls();$("prepare-hls").hidden=false;$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
+  }catch(e){if(epoch===playEpoch){const cancelled=cancelHls(),failureEpoch=playEpoch;await cancelled;if(failureEpoch!==playEpoch||active!==item)return;$("prepare-hls").hidden=false;$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
 }
-async function play(item,fromQueue=false,convert=false,height=720){const audioStream=convert&&$("audio-stream").dataset.media===String(item.id)?currentAudioStream():null;await saveProgress().catch(()=>{});await cancelHls();const v=$("video");playing=false;v.pause();v.querySelectorAll("track").forEach(t=>t.remove());active=item;transcoded=convert;transcodeStart=0;
+async function play(item,fromQueue=false,convert=false,height=720){
+  const audioStream=convert&&$("audio-stream").dataset.media===String(item.id)?currentAudioStream():null;
+  const saved=saveProgress().catch(()=>{});playing=false;
+  const cancelled=cancelHls(),epoch=playEpoch,v=$("video");
+  clearVideo(v);active=item;transcoded=convert;transcodeStart=0;
+  await Promise.all([saved,cancelled]);if(epoch!==playEpoch||active!==item)return;
   if(!fromQueue){queue=[];queuePosition=-1;}
-  const progress=await api("/api/media/"+item.id+"/progress");if(active!==item)return;
+  const progress=await api("/api/media/"+item.id+"/progress");if(epoch!==playEpoch||active!==item)return;
   $("playing-title").textContent=item.title;$("player-card").hidden=false;
   const image=item.content_type.startsWith("image/");$("photo").hidden=!image;v.hidden=image;$("next-track").hidden=queuePosition<0||queuePosition>=queue.length-1;
   $("transcode").hidden=image||!capabilities?.configured;
   $("transcode-1080").hidden=!item.content_type.startsWith("video/")||!capabilities?.configured||!capabilities?.heights?.includes(1080);
   $("prepare-hls").hidden=!item.content_type.startsWith("video/")||!hlsCapabilities?.configured;
-  if(image){$("audio-stream-label").hidden=true;v.removeAttribute("src");v.load();$("photo").src="/api/media/"+item.id+"/stream";$("playback-mode").textContent="Original photo";return;}
-  if(!convert)void loadAudioChoices(item,playEpoch);
+  if(image){$("audio-stream-label").hidden=true;$("photo").src="/api/media/"+item.id+"/stream";$("playback-mode").textContent="Original photo";return;}
+  if(!convert)void loadAudioChoices(item,epoch);
   $("photo").removeAttribute("src");if(convert&&progress.position_ms&&!progress.completed)transcodeStart=progress.position_ms;
   $("playback-mode").textContent=convert?"Converted H.264/AAC (up to "+height+"p · "+(capabilities?.video_codec||"CPU")+") · seeking limited; start at saved position":"Direct playback · original file";
+  await loadSubtitles(item,v,transcodeStart,epoch);if(epoch!==playEpoch||active!==item)return;
+  v.onloadedmetadata=()=>{if(epoch===playEpoch&&active===item){if(!convert&&progress.position_ms&&!progress.completed&&Number.isFinite(v.duration))v.currentTime=Math.min(progress.position_ms/1000,v.duration);playing=true;}};
   v.src="/api/media/"+item.id+(convert?"/transcode?start_ms="+transcodeStart+"&height="+height+(audioStream===null?"":"&audio_stream="+audioStream):"/stream");
-  v.onloadedmetadata=()=>{if(active===item){if(!convert&&progress.position_ms&&!progress.completed&&Number.isFinite(v.duration))v.currentTime=Math.min(progress.position_ms/1000,v.duration);playing=true;}};
-  await loadSubtitles(item,v,transcodeStart);if(active!==item)return;v.load();if(saveTimer)clearInterval(saveTimer);saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
+  saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
 }
 async function nextTrack(){if(queuePosition>=0&&queuePosition+1<queue.length){queuePosition++;await play(queue[queuePosition],true);}}
 $("video").addEventListener("pause",()=>saveProgress().catch(()=>{}));
@@ -169,7 +177,7 @@ $("video").addEventListener("error",()=>{if(active&&!active.content_type.startsW
 $("transcode").onclick=run(()=>active&&play(active,queuePosition>=0,true));
 $("transcode-1080").onclick=run(()=>active&&play(active,queuePosition>=0,true,1080));
 $("prepare-hls").onclick=run(prepareHls);
-$("cancel-hls").onclick=run(async()=>{await saveProgress().catch(()=>{});await cancelHls();if(active)await play(active,queuePosition>=0);});
+$("cancel-hls").onclick=run(()=>active&&play(active,queuePosition>=0));
 $("quality").onchange=()=>{if(hlsPlayer)hlsPlayer.currentLevel=Number($("quality").value);};
 $("next-track").onclick=run(nextTrack);
 $("login-form").addEventListener("submit",async event=>{event.preventDefault();$("login-status").textContent="Signing in…";const password=$("password").value;$("password").value="";

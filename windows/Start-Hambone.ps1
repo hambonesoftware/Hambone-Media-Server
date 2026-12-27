@@ -28,7 +28,10 @@ if (Test-Path -LiteralPath $config) {
     $interval = Read-Host 'Optional auto-scan interval in minutes (0-1440) [0]'
     if (-not $interval) { $interval = '0' }
     if ($interval -notmatch '^\d{1,4}$' -or [int]$interval -gt 1440) { throw 'Invalid scan interval.' }
-    $settings = [pscustomobject]@{ media = $media; ffmpeg = $ffmpeg; ffprobe = $ffprobe; encoder = $encoder; scanInterval = [int]$interval }
+    $port = Read-Host 'Local loopback port [8096; choose another if occupied]'
+    if (-not $port) { $port = '8096' }
+    if ($port -notmatch '^\d{1,5}$' -or [int]$port -lt 1 -or [int]$port -gt 65535) { throw 'Invalid local port.' }
+    $settings = [pscustomobject]@{ media = $media; ffmpeg = $ffmpeg; ffprobe = $ffprobe; encoder = $encoder; scanInterval = [int]$interval; port = [int]$port }
     $settings | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding UTF8
 }
 & $exe --data-dir $data check-admin
@@ -38,12 +41,14 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw 'Account creation did not complete.' }
 }
 if ($ConfigureOnly) { Write-Host 'Hambone setup saved.'; exit 0 }
-$serverArgs = @('--data-dir',$data,'serve','--media-root',[string]$settings.media)
+$port = if ($null -eq $settings.port) { 8096 } else { [int]$settings.port }
+if ($port -lt 1 -or $port -gt 65535) { throw 'Invalid configured port.' }
+$serverArgs = @('--data-dir',$data,'serve','--media-root',[string]$settings.media,'--bind','127.0.0.1','--port',[string]$port)
 if ($settings.ffmpeg) { $serverArgs += @('--ffmpeg',[string]$settings.ffmpeg) }
 if ($settings.ffprobe) { $serverArgs += @('--ffprobe',[string]$settings.ffprobe) }
 if ($settings.encoder) { $serverArgs += @('--encoder',[string]$settings.encoder) }
 if ($settings.scanInterval) { $serverArgs += @('--scan-interval-minutes',[string]$settings.scanInterval) }
-Write-Host 'Open http://127.0.0.1:8096 on this PC. Ctrl+C stops the server.'
+Write-Host "Open http://127.0.0.1:${port} on this PC. Ctrl+C stops the server."
 Write-Host 'Launcher settings are stored privately in LocalAppData. LAN is opt-in through the documented HTTPS command.'
 & $exe @serverArgs
 if ($LASTEXITCODE -ne 0) { throw 'Server did not start. See the message above; use the manual CLI instructions to recover or reset your password.' }
