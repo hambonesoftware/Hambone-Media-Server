@@ -100,7 +100,7 @@ async function prepareHls(){
   if(!mse&&!native)throw Error("This browser cannot play adaptive HLS.");
   await saveProgress().catch(()=>{});await cancelHls();
   const epoch=playEpoch;playing=false;video.pause();video.removeAttribute("src");video.load();transcoded=true;transcodeStart=0;
-  $("prepare-hls").hidden=true;$("transcode").hidden=true;$("cancel-hls").hidden=false;
+  $("prepare-hls").hidden=true;$("transcode").hidden=true;$("transcode-1080").hidden=true;$("cancel-hls").hidden=false;
   $("playback-mode").textContent="Preparing two quality renditions. Playback starts after both validate.";
   try {
     const job=await api("/api/media/"+item.id+"/hls",{method:"POST",body:JSON.stringify({start_ms:0})});
@@ -109,7 +109,7 @@ async function prepareHls(){
     let data=job;
     while(epoch===playEpoch&&hlsJob===job.job_id&&data.state!=="ready"){
       if(data.state==="failed")throw Error(data.error||"HLS generation failed");
-      $("playback-mode").textContent=data.state==="encoding_high"?"Preparing 720p rendition…":"Preparing 360p rendition…";
+      $("playback-mode").textContent=data.state==="encoding_fullhd"?"Preparing 1080p rendition…":data.state==="encoding_high"?"Preparing 720p rendition…":"Preparing 360p rendition…";
       await new Promise(r=>setTimeout(r,1500));
       if(epoch!==playEpoch)return;
       data=await api("/api/hls/"+job.job_id);
@@ -126,21 +126,22 @@ async function prepareHls(){
       hlsPlayer.loadSource(url);hlsPlayer.attachMedia(video);
     }else{video.src=url;video.load();}
     await loadSubtitles(item,video,0);
-    $("playback-mode").textContent="Adaptive HLS · 360p / 720p prepared · Auto selects quality where supported";
+    $("playback-mode").textContent="Adaptive HLS · 360p / 720p / 1080p prepared · Auto selects quality where supported";
     if(saveTimer)clearInterval(saveTimer);saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
-  }catch(e){if(epoch===playEpoch){await cancelHls();$("prepare-hls").hidden=false;$("transcode").hidden=!capabilities?.configured;$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
+  }catch(e){if(epoch===playEpoch){await cancelHls();$("prepare-hls").hidden=false;$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
 }
-async function play(item,fromQueue=false,convert=false){await saveProgress().catch(()=>{});await cancelHls();const v=$("video");playing=false;v.pause();v.querySelectorAll("track").forEach(t=>t.remove());active=item;transcoded=convert;transcodeStart=0;
+async function play(item,fromQueue=false,convert=false,height=720){await saveProgress().catch(()=>{});await cancelHls();const v=$("video");playing=false;v.pause();v.querySelectorAll("track").forEach(t=>t.remove());active=item;transcoded=convert;transcodeStart=0;
   if(!fromQueue){queue=[];queuePosition=-1;}
   const progress=await api("/api/media/"+item.id+"/progress");if(active!==item)return;
   $("playing-title").textContent=item.title;$("player-card").hidden=false;
   const image=item.content_type.startsWith("image/");$("photo").hidden=!image;v.hidden=image;$("next-track").hidden=queuePosition<0||queuePosition>=queue.length-1;
   $("transcode").hidden=image||!capabilities?.configured||convert;
+  $("transcode-1080").hidden=!item.content_type.startsWith("video/")||!capabilities?.configured||!capabilities?.heights?.includes(1080)||convert;
   $("prepare-hls").hidden=!item.content_type.startsWith("video/")||!hlsCapabilities?.configured;
   if(image){v.removeAttribute("src");v.load();$("photo").src="/api/media/"+item.id+"/stream";$("playback-mode").textContent="Original photo";return;}
   $("photo").removeAttribute("src");if(convert&&progress.position_ms&&!progress.completed)transcodeStart=progress.position_ms;
-  $("playback-mode").textContent=convert?"Converted H.264/AAC ("+(capabilities?.video_codec||"CPU")+") · seeking limited; start at saved position":"Direct playback · original file";
-  v.src="/api/media/"+item.id+(convert?"/transcode?start_ms="+transcodeStart:"/stream");
+  $("playback-mode").textContent=convert?"Converted H.264/AAC (up to "+height+"p · "+(capabilities?.video_codec||"CPU")+") · seeking limited; start at saved position":"Direct playback · original file";
+  v.src="/api/media/"+item.id+(convert?"/transcode?start_ms="+transcodeStart+"&height="+height:"/stream");
   v.onloadedmetadata=()=>{if(active===item){if(!convert&&progress.position_ms&&!progress.completed&&Number.isFinite(v.duration))v.currentTime=Math.min(progress.position_ms/1000,v.duration);playing=true;}};
   await loadSubtitles(item,v,transcodeStart);if(active!==item)return;v.load();if(saveTimer)clearInterval(saveTimer);saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
 }
@@ -149,6 +150,7 @@ $("video").addEventListener("pause",()=>saveProgress().catch(()=>{}));
 $("video").addEventListener("ended",()=>saveProgress().then(nextTrack).catch(()=>{}));
 $("video").addEventListener("error",()=>{if(active&&!active.content_type.startsWith("image/"))status(transcoded?"Conversion could not play. Check the configured FFmpeg build and server.":capabilities?.configured?"Direct playback failed. Try Convert for browser.":"Direct playback failed. Configure FFmpeg for conversion.");});
 $("transcode").onclick=run(()=>active&&play(active,queuePosition>=0,true));
+$("transcode-1080").onclick=run(()=>active&&play(active,queuePosition>=0,true,1080));
 $("prepare-hls").onclick=run(prepareHls);
 $("cancel-hls").onclick=run(async()=>{await saveProgress().catch(()=>{});await cancelHls();if(active)await play(active,queuePosition>=0);});
 $("quality").onchange=()=>{if(hlsPlayer)hlsPlayer.currentLevel=Number($("quality").value);};
