@@ -12,7 +12,7 @@ $data = Join-Path $env:LOCALAPPDATA 'HamboneMediaServer'
 $config = Join-Path $data 'launcher.json'
 New-Item -ItemType Directory -Path $data -Force | Out-Null
 if (Test-Path -LiteralPath $config) {
-    $settings = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+    $settings = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
 } else {
     $media = Read-Host 'Enter the full path to your primary media directory'
     if (-not (Test-Path -LiteralPath $media -PathType Container)) { throw 'Media directory does not exist.' }
