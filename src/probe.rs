@@ -114,3 +114,51 @@ pub(crate) async fn inspect_file(probe: &Probe, path: &Path) -> ApiResult<serde_
     let info = serde_json::from_slice(&out).map_err(|_| ApiError::internal())?;
     Ok(info)
 }
+
+/// Validate an explicit absolute stream index, not a client-controlled FFmpeg mapping.
+/// Omission retains historical first-audio-if-present mapping and needs no FFprobe.
+pub(crate) async fn validate_audio_stream(
+    probe: &Probe,
+    path: &Path,
+    index: Option<u32>,
+) -> ApiResult<()> {
+    if let Some(index) = index {
+        let info = inspect_file(probe, path).await?;
+        if !is_audio_stream(&info, index) {
+            return Err(ApiError::bad(
+                "audio_stream must identify an existing audio stream",
+            ));
+        }
+    }
+    Ok(())
+}
+fn is_audio_stream(info: &serde_json::Value, index: u32) -> bool {
+    info.get("streams")
+        .and_then(|v| v.as_array())
+        .is_some_and(|streams| {
+            streams.iter().any(|s| {
+                s.get("index").and_then(|v| v.as_u64()) == Some(u64::from(index))
+                    && s.get("codec_type").and_then(|v| v.as_str()) == Some("audio")
+            })
+        })
+}
+pub(crate) fn audio_map(index: Option<u32>) -> OsString {
+    match index {
+        Some(i) => OsString::from(format!("0:{i}")),
+        None => OsString::from("0:a:0?"),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn audio_stream_selection_is_type_checked() {
+        let info = serde_json::json!({"streams":[{"index":0,"codec_type":"video"},{"index":2,"codec_type":"audio"},{"index":3,"codec_type":"subtitle"}]});
+        assert!(is_audio_stream(&info, 2));
+        for bad in [0, 1, 3, u32::MAX] {
+            assert!(!is_audio_stream(&info, bad));
+        }
+        assert_eq!(audio_map(Some(2)), "0:2");
+        assert_eq!(audio_map(None), "0:a:0?");
+    }
+}

@@ -127,13 +127,51 @@ fn parse(bytes: &[u8]) -> Option<Metadata> {
     let summary = first(root, "plot").or_else(|| first(root, "outline"));
     // Age classifications only. Numeric critic ratings must not become
     // parental-rating strings.
-    let rating = first(root, "mpaa").or_else(|| first(root, "certification"));
+    let rating_fields = root
+        .children()
+        .filter(|n| {
+            n.is_element()
+                && n.tag_name().namespace().is_none()
+                && matches!(n.tag_name().name(), "mpaa" | "certification")
+        })
+        .collect::<Vec<_>>();
+    // Conflicting or malformed repeated classification tags fail closed rather
+    // than silently choosing the least restrictive label.
+    let rating = rating_fields
+        .first()
+        .and_then(|n| plain(*n))
+        .filter(|first| {
+            rating_fields
+                .iter()
+                .all(|n| plain(*n).is_some_and(|v| v.eq_ignore_ascii_case(first)))
+        });
+
     let series = first(root, "showtitle");
     let season = number(root, "season", 0, 10_000);
     let episode = number(root, "episode", 0, 100_000);
     let artist = all(root, "artist");
     let album = first(root, "album");
-    let has_any = title.is_some()
+    let original_title = first(root, "originaltitle");
+    let tagline = first(root, "tagline");
+    let studio = all(root, "studio");
+    let director = all(root, "director");
+    let names = root
+        .children()
+        .filter(|n| {
+            n.is_element() && n.tag_name().namespace().is_none() && n.tag_name().name() == "actor"
+        })
+        .filter_map(|n| first(n, "name"))
+        .collect::<Vec<_>>();
+    let names = names.join(", ");
+    let cast = (!names.is_empty() && names.len() <= MAX_FIELD).then_some(names);
+    let runtime_minutes = number(root, "runtime", 1, 10080);
+    let has_any = original_title.is_some()
+        || tagline.is_some()
+        || studio.is_some()
+        || director.is_some()
+        || cast.is_some()
+        || runtime_minutes.is_some()
+        || title.is_some()
         || year.is_some()
         || genre.is_some()
         || summary.is_some()
@@ -154,6 +192,12 @@ fn parse(bytes: &[u8]) -> Option<Metadata> {
         episode,
         artist,
         album,
+        original_title,
+        tagline,
+        studio,
+        director,
+        cast,
+        runtime_minutes,
     })
 }
 #[cfg(test)]
@@ -171,6 +215,12 @@ mod tests {
         assert_eq!(m.genre.as_deref(), Some("Drama, Comedy"));
         assert_eq!(m.summary.as_deref(), Some("Plain summary"));
         assert_eq!(m.rating.as_deref(), Some("TV-PG"));
+        assert!(parse(
+            b"<movie><title>Fixture</title><mpaa>G</mpaa><certification>R</certification></movie>"
+        )
+        .unwrap()
+        .rating
+        .is_none());
         assert!(!serde_json::to_string(&m).unwrap().contains("https://"));
         for invalid in [
             b"<!DOCTYPE movie [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]><movie><title>&xxe;</title></movie>".as_slice(),

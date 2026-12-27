@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
     media.mkdir()
     data = root / "data"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                    "testsrc2=size=320x180:rate=24", "-t", "6", "-c:v",
+                    "testsrc2=size=320x180:rate=24", "-f","lavfi","-i","anullsrc=r=48000:cl=mono","-f","lavfi","-i","sine=frequency=1000:sample_rate=48000","-map","0:v:0","-map","1:a:0","-map","2:a:0","-c:a","libvorbis","-metadata:s:a:1","title=Alternate audio", "-t", "6", "-c:v",
                     "libvpx", "-pix_fmt", "yuv420p", str(media / "Synthetic sample.webm")],
                    check=True)
     password = secrets.token_urlsafe(20)
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen([str(binary), "--data-dir", str(data), "serve",
-                               "--media-root", str(media), "--port", str(port), "--ffmpeg",shutil.which("ffmpeg")],
+                               "--media-root", str(media), "--port", str(port), "--ffmpeg",shutil.which("ffmpeg"),"--ffprobe",shutil.which("ffprobe")],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(80):
@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             until(lambda: video.evaluate("v => v.currentTime") >= 2, "seek did not advance")
             video.evaluate("v => v.pause()")
             until(lambda: page.request.get(url+"/api/media/1/progress").json()["position_ms"] >= 1000, "progress not saved")
+            page.locator("#audio-stream-label").wait_for()
+            page.locator("#audio-stream").select_option(value="2")
             page.get_by_role("button",name="Adaptive stream (360p / 720p / 1080p)").click()
             page.get_by_text("Adaptive HLS · 360p / 720p / 1080p prepared",exact=False).wait_for(timeout=90000)
             until(lambda: video.evaluate("v => v.readyState") >= 1, "adaptive video metadata did not load",30)

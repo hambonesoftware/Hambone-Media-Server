@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
     root=pathlib.Path(td);media=root/"media";media.mkdir();data=root/"data"
     source=media/"Fixture.webm"
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24",
-                    "-t","3","-c:v","libvpx","-pix_fmt","yuv420p",str(source)],check=True)
+                    "-f","lavfi","-i","anullsrc=r=48000:cl=mono","-f","lavfi","-i","sine=frequency=1000:sample_rate=48000","-map","0:v:0","-map","1:a:0","-map","2:a:0","-t","3","-c:v","libvpx","-c:a","libvorbis","-metadata:s:a:0","language=eng","-metadata:s:a:1","language=spa","-metadata:s:a:1","title=Second track","-pix_fmt","yuv420p",str(source)],check=True)
     (media/"Fixture.en.srt").write_text("1\n00:00:00,100 --> 00:00:02,000\nSynthetic caption\n")
     (media/"Fixture-poster.png").write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2RgAAAAASUVORK5CYII="))
     secret=secrets.token_urlsafe(20)
@@ -86,7 +86,22 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         tracks=json.loads(request(f"/api/media/{item['id']}/subtitles")[2]);assert len(tracks)==1
         code,_,captions=request(tracks[0]["url"]);assert code==200 and b"WEBVTT" in captions and b"Synthetic caption" in captions
         assert request(f"/api/media/{item['id']}/artwork")[0]==200
-        status,_,body=request(f"/api/media/{item['id']}/hls","POST",{"start_ms":0});assert status==202
+        audio=[s for s in tech["streams"] if s["codec_type"]=="audio"]
+        assert len(audio)==2 and audio[1]["tags"]["language"]=="spa"
+        def peak(file):
+            import array
+            samples=array.array("h")
+            samples.frombytes(subprocess.check_output(["ffmpeg","-v","error","-i",str(file),"-map","0:a:0","-f","s16le","-"]))
+            return max(abs(x) for x in samples)
+        code,_,chosen=request(trans+"&audio_stream="+str(audio[1]["index"]));assert code==200
+        target.write_bytes(chosen);assert peak(target)>1000
+        code,_,default=request(trans);assert code==200
+        target.write_bytes(default);assert peak(target)<100
+        assert request(trans+"&audio_stream=0")[0]==400
+        assert request(trans+"&audio_stream=99999")[0]==400
+        assert request(f"/api/media/{item['id']}/hls","POST",{"start_ms":0,"audio_stream":0})[0]==400
+        status,_,body=request(f"/api/media/{item['id']}/hls","POST",{"start_ms":0,"audio_stream":audio[1]["index"]});assert status==202
+        assert json.loads(body)["audio_stream"]==audio[1]["index"]
         job=json.loads(body)["job_id"];job_path=f"/api/hls/{job}"
         for _ in range(300):
             info=json.loads(request(job_path)[2])
@@ -98,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         for profile in ("low","high","fullhd"):
             code,_,playlist=request(job_path+f"/{profile}/index.m3u8");assert code==200 and b"#EXT-X-ENDLIST" in playlist
             code,_,segment=request(job_path+f"/{profile}/seg_00000.ts");assert code==200 and segment[0]==0x47
-            ts=root/f"{profile}.ts";ts.write_bytes(segment)
+            ts=root/f"{profile}.ts";ts.write_bytes(segment);assert peak(ts)>1000
             actual=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name,width,height,level","-of","json",str(ts)],check=True,capture_output=True,text=True)
             info2=json.loads(actual.stdout)["streams"][0];assert info2["codec_name"]=="h264" and (info2["width"],info2["height"],info2["level"])=={"low":(640,360,31),"high":(1280,720,31),"fullhd":(1920,1080,40)}[profile]
         assert request(job_path+"/low/seg_99999.ts")[0]==404

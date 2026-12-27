@@ -15,6 +15,7 @@ pub struct Account {
     username: String,
     admin: bool,
     restricted: bool,
+    max_rating: i64,
     libraries: Vec<i64>,
 }
 pub async fn accounts(
@@ -23,8 +24,8 @@ pub async fn accounts(
 ) -> ApiResult<Json<Vec<Account>>> {
     admin(&state, &headers).await?;
     Ok(Json(db(&state,|c|{
-        let mut q=c.prepare("SELECT id,username,admin,EXISTS(SELECT 1 FROM restrictions WHERE user_id=users.id) FROM users ORDER BY username")?;
-        let mut accounts=q.query_map([],|r| Ok(Account{id:r.get(0)?,username:r.get(1)?,admin:r.get(2)?,restricted:r.get(3)?,libraries:Vec::new()}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut q=c.prepare("SELECT id,username,admin,EXISTS(SELECT 1 FROM restrictions WHERE user_id=users.id),COALESCE((SELECT max_rating FROM rating_limits WHERE user_id=users.id),0) FROM users ORDER BY username")?;
+        let mut accounts=q.query_map([],|r| Ok(Account{id:r.get(0)?,username:r.get(1)?,admin:r.get(2)?,restricted:r.get(3)?,max_rating:r.get(4)?,libraries:Vec::new()}))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for u in &mut accounts{
             let mut s=c.prepare("SELECT library_id FROM library_grants WHERE user_id=?1 ORDER BY library_id")?;
             u.libraries=s.query_map([u.id],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -83,6 +84,8 @@ pub async fn add_account(
 #[serde(deny_unknown_fields)]
 pub struct Access {
     restricted: bool,
+    #[serde(default)]
+    max_rating: i64,
     libraries: Vec<i64>,
 }
 pub async fn set_access(
@@ -92,6 +95,9 @@ pub async fn set_access(
     Json(a): Json<Access>,
 ) -> ApiResult<StatusCode> {
     admin(&state, &headers).await?;
+    if !(0..=4).contains(&a.max_rating) {
+        return Err(ApiError::bad("Invalid rating tier"));
+    }
     if a.libraries.len() > 250 {
         return Err(ApiError::bad("Too many libraries"));
     }
@@ -106,8 +112,13 @@ pub async fn set_access(
         }
         tx.execute("DELETE FROM library_grants WHERE user_id=?1", [id])?;
         tx.execute("DELETE FROM restrictions WHERE user_id=?1", [id])?;
+        tx.execute("DELETE FROM rating_limits WHERE user_id=?1", [id])?;
         if a.restricted {
             tx.execute("INSERT INTO restrictions VALUES(?1)", [id])?;
+            tx.execute(
+                "INSERT INTO rating_limits VALUES(?1,?2)",
+                params![id, a.max_rating],
+            )?;
             for lid in a.libraries {
                 if tx
                     .query_row("SELECT 1 FROM libraries WHERE id=?1", [lid], |r| {

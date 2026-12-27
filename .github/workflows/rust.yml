@@ -31,7 +31,8 @@ jobs:
           python3 tests/tls_smoke.py
           python3 tests/setup_smoke.py
           python3 tests/tray_stop_smoke.py
-          python3 tests/tray_stop_smoke.py
+          python3 tests/ratings_smoke.py
+          python3 tests/milestone_smoke.py
       - name: Stage Windows package
         if: runner.os == 'Windows'
         shell: pwsh

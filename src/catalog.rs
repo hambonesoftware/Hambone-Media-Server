@@ -24,6 +24,12 @@ pub struct Metadata {
     pub episode: Option<i64>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub original_title: Option<String>,
+    pub tagline: Option<String>,
+    pub studio: Option<String>,
+    pub director: Option<String>,
+    pub cast: Option<String>,
+    pub runtime_minutes: Option<i64>,
 }
 impl Metadata {
     fn valid(&self) -> bool {
@@ -35,18 +41,27 @@ impl Metadata {
             &self.series,
             &self.artist,
             &self.album,
+            &self.original_title,
+            &self.tagline,
+            &self.studio,
+            &self.director,
+            &self.cast,
         ]
         .iter()
         .all(|v| v.as_ref().is_none_or(|s| s.len() <= 4096))
             && self.year.is_none_or(|y| (1800..=2200).contains(&y))
             && self.season.is_none_or(|s| (0..=10000).contains(&s))
             && self.episode.is_none_or(|s| (0..=100000).contains(&s))
+            && self
+                .runtime_minutes
+                .is_none_or(|s| (1..=10080).contains(&s))
     }
 }
 pub fn migrate(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS libraries(id INTEGER PRIMARY KEY,name TEXT NOT NULL,root TEXT NOT NULL UNIQUE,kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS library_grants(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,PRIMARY KEY(user_id,library_id));
         CREATE TABLE IF NOT EXISTS restrictions(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS rating_limits(user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,max_rating INTEGER NOT NULL CHECK(max_rating BETWEEN 0 AND 4));
         CREATE TABLE IF NOT EXISTS metadata(media_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,value TEXT NOT NULL,manual INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS favorites(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,PRIMARY KEY(user_id,media_id));
         CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL,UNIQUE(user_id,name));
@@ -121,7 +136,18 @@ pub fn add_library(c: &Connection, name: &str, kind: &str, root: &Path) -> anyho
     )?;
     Ok(())
 }
-const ACCESS:&str="(EXISTS(SELECT 1 FROM users WHERE id=?1 AND admin=1) OR NOT EXISTS(SELECT 1 FROM restrictions WHERE user_id=?1) OR EXISTS(SELECT 1 FROM library_grants g WHERE g.user_id=?1 AND g.library_id=m.library_id))";
+// Ratings are conservative policy tiers, not statutory ages. Exact recognized
+// US film and television labels only; unknown/missing/ambiguous labels deny.
+const ACCESS: &str = "(EXISTS(SELECT 1 FROM users WHERE id=?1 AND admin=1)
+ OR NOT EXISTS(SELECT 1 FROM restrictions WHERE user_id=?1)
+ OR (EXISTS(SELECT 1 FROM library_grants g WHERE g.user_id=?1 AND g.library_id=m.library_id)
+ AND EXISTS(SELECT 1 FROM metadata age WHERE age.media_id=m.id AND
+ CASE upper(trim(CASE WHEN json_valid(age.value) THEN json_extract(age.value,'$.rating') ELSE NULL END))
+ WHEN 'G' THEN 0 WHEN 'TV-Y' THEN 0 WHEN 'TV-G' THEN 0
+ WHEN 'TV-Y7' THEN 1 WHEN 'TV-Y7-FV' THEN 1 WHEN 'PG' THEN 1 WHEN 'TV-PG' THEN 1
+ WHEN 'PG-13' THEN 2 WHEN 'TV-14' THEN 2
+ WHEN 'R' THEN 3 WHEN 'TV-MA' THEN 3 WHEN 'NC-17' THEN 4 ELSE NULL END
+ <= COALESCE((SELECT max_rating FROM rating_limits WHERE user_id=?1),0))))";
 pub fn can_access(c: &Connection, uid: i64, id: i64) -> ApiResult<bool> {
     Ok(c.query_row(
         &format!("SELECT 1 FROM media m WHERE m.id=?2 AND m.present=1 AND {ACCESS}"),

@@ -1,6 +1,6 @@
 # Verification
 
-## Native 0.4 development build
+## Native 0.4 baseline verification
 
 Verified on Linux using synthetic media and disposable accounts, not the
 owner's PC or media:
@@ -43,6 +43,10 @@ owner's PC or media:
   normal server termination. Real Windows desktop icon/menu is not visually
   tested on the operator's PC. Windows Actions must build both executables.
 
+## 0.5 regression checks
+
+The new milestone checks explicit audio stream selection with generated diagnostic tones, independently decoded progressive and HLS output, local metadata and rating filters, and denial of cached HLS and other media endpoints after tightening a restricted account’s rating. Run the full suite before treating a new package as validated.
+
 ## Repeat locally
 
 ```sh
@@ -53,6 +57,8 @@ python tests/http_smoke.py
 python tests/tls_smoke.py
 python tests/setup_smoke.py
 python tests/tray_stop_smoke.py
+python tests/ratings_smoke.py
+python tests/milestone_smoke.py
 node --check web/app.js
 ```
 

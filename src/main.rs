@@ -1056,6 +1056,7 @@ mod tests {
         std::fs::create_dir(&music).unwrap();
         std::fs::write(movies.join("same.mp4"), b"movie").unwrap();
         std::fs::write(music.join("same.mp4"), b"music").unwrap();
+        std::fs::write(music.join("same.json"), br#"{"rating":"G"}"#).unwrap();
         std::fs::write(
             movies.join("same.json"),
             br#"{"title":"Local metadata title","year":2020,"genre":"Adventure"}"#,
