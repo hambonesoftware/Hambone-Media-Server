@@ -41,8 +41,8 @@ Avoid logging tokens and private data.
 | PUT | /api/media/{id}/favorite | Authorized user | favorite bool → 204 |
 | GET/HEAD | /api/media/{id}/stream | Authorized user | full 200, Range 206/416; media bytes |
 | GET | /api/media/{id}/probe | Authorized user | selected FFprobe format/track/chapter fields; 503 if unavailable |
-| GET | /api/transcode/capabilities | User | configured,profile,limits,seekable |
-| GET/HEAD | /api/media/{id}/transcode?start_ms=0 | Authorized user | fMP4 H.264/AAC; 429 busy; 422 encoder error; 503 unconfigured |
+| GET | /api/transcode/capabilities | User | configured,profile,heights,limits,seekable |
+| GET/HEAD | /api/media/{id}/transcode?start_ms=0&height=1080 | Authorized user | fMP4 H.264/AAC; 429 busy; 422 encoder error; 503 unconfigured |
 | GET | /api/media/{id}/progress | Authorized user | position_ms,duration_ms (nullable),completed |
 | PUT | /api/media/{id}/progress | Authorized user | persist per account |
 | GET | /api/collections | User | own id,name,media_ids filtered by access |
@@ -56,7 +56,7 @@ local PC operator, never via HTTP. No arbitrary encoder arguments, remote file
 URLs, or HTTP-supplied filesystem paths. API page limit 1–200; no private OS
 paths in responses. A transcode stream is not byte-range seekable and must be
 restarted with an offset; it can stop on timeout, output ceiling, or codec error.
-HLS VOD uses two generated, validated renditions (360p/720p) with aligned
+HLS VOD uses three generated, validated renditions (360p/720p/1080p) with aligned
 segments. It is prepared, not immediate or live. Client ABR switching is
 player-dependent. Auth is checked for every playlist and segment. Temporary
 job directories are private to the process; cancellation or inactivity
@@ -66,3 +66,5 @@ Optional explicit hardware encoding applies to progressive MP4 only and is
 tested at startup on the operator's PC. No HDR tone mapping, bitmap subtitles or audio-track
 selection yet. Direct browser playback depends on browser
 codec support. No iOS PWA is supplied in this release.
+
+Progressive transcode `height` accepts only `720` (default) and `1080`; invalid values return HTTP 400. Dimensions are bounded to 1280×720 or 1920×1080 without enlarging smaller source images. CPU 1080p is Main profile level 4.0 and frame rate is capped at 30fps. `max_stream_bytes` is 5 GiB. HLS adds `fullhd/index.m3u8`, state `encoding_fullhd`, and a soft 9 GiB/job cache limit.
