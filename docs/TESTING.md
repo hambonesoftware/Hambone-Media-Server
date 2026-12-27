@@ -11,7 +11,7 @@ owner's PC or media:
   metadata precedence (local JSON/NFO/manual), safe sidecar caption/artwork
   retrieval, password changes, backup/restore, fixed hardware profile
   arguments, actual progressive FFmpeg conversion and cancellation, HLS job
-  ownership, safe manifest/filename parsing, aligned multi-segment 360p/720p
+  ownership, safe manifest/filename parsing, aligned multi-segment 360p/720p/1080p
   encodes and decoding of both variants.
 - Real binary HTTP smoke covers login/logout and range bytes, FFprobe
   technical inspection, actual H.264 fragmented MP4, real HLS master,
