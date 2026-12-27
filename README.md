@@ -1,72 +1,109 @@
 # Hambone Media Server — original Rust engine
 
-**No Jellyfin, Plex or Emby server dependency.** Hambone implements the core
-media server in Rust: local accounts and revocable sessions, SQLite catalog,
-administrator-only directory scans, authenticated HTTP byte-range streaming,
-per-user playback progress, and a small embedded local web interface.
-FFmpeg/ffprobe integration is planned for codecs, metadata and transcoding.
+**No Jellyfin, Plex or Emby runtime dependency.** Hambone owns local identity,
+library management, media authorization, database, direct streaming, and
+playback history in Rust. Optional FFmpeg and FFprobe executables do codec
+conversion and media inspection; they are not other media servers.
 
-## Run on your PC (Windows)
+## Run on Windows
 
-A built Windows executable will be available from a successful
-[Windows GitHub Actions build](https://github.com/hambonesoftware/Hambone-Media-Server/actions).
-Download the Windows artifact, extract it into a folder you own, and open
-PowerShell in that folder. When there is no compiled artifact yet, build from
-source with the official [Rust installation](https://rustup.rs/), including any
-required Windows C++ build tools:
+Download the most recent successful [Windows GitHub Actions artifact](https://github.com/hambonesoftware/Hambone-Media-Server/actions).
+Extract the entire package, not just the executable. Run `Start-Hambone.cmd`
+for a guided local setup (or run `Start-Hambone.ps1` in PowerShell according to
+your system's script policy). It asks for your media directory, optional
+trusted FFmpeg/FFprobe paths, and a first local administrator. It stores
+launcher options in your private LocalAppData folder.
 
-```powershell
-cargo build --locked --release
-```
-
-The resulting executable is `target\release\hambone-media-server.exe`.
-Use a consistent private data folder for both commands. For a packaged executable:
+Alternatively, open PowerShell in the extracted folder:
 
 ```powershell
 .\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" create-user --username admin --admin
 .\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" serve --media-root "D:\Media"
 ```
 
-From source you can replace `.\hambone-media-server.exe` with
-`cargo run --` or `.\target\release\hambone-media-server.exe`.
-Replace `D:\Media` with your actual media folder. Passwords are requested by a
-hidden prompt, not command-line arguments. First account must be an admin.
-Create normal family accounts with the same command without `--admin`.
+Replace the example media directory with yours. The password is prompted
+and is never a command argument. Run **http://127.0.0.1:8096/** on the PC;
+sign in, click Scan library, browse and play. Stop with Ctrl+C.
 
-Open **http://127.0.0.1:8096/** on the PC. Sign in, click Scan library, then select
-an indexed supported video or audio file. Direct playback depends on the
-browser's codec support. Stop with Ctrl+C in the server console.
+Build from source with [official Rust](https://rustup.rs/) and its Windows
+C++ toolchain: `cargo build --locked --release`. The executable is
+`target\release\hambone-media-server.exe`.
 
-**Loopback only.** This first release deliberately does not expose the service
-to other devices. No firewall/router changes, cloud account or automatic
-external access. LAN HTTPS and the separate client PWA are subsequent milestones.
-Do not expose this build through a public reverse proxy.
+### Conversion and technical details
 
-## What is implemented
+Install a trusted FFmpeg build with `libx264` and AAC encoders. Point the
+server explicitly to the installed binaries (not internet URLs):
 
-- Local Argon2id-hashed user passwords, random seven-day bearer sessions hashed
-  at rest, local HttpOnly/SameSite session cookies, logout and expiry.
-- Read-only recursive catalog scanning of an explicit media root; no media
-  deletion and no client-provided filesystem paths. Supported catalog file
-  extensions include common video and audio formats.
-- Administrator-only scans; authenticated paginated catalog, direct GET/HEAD
-  and single-byte-range streaming, per-account resume progress.
-- Same-origin/loopback host checks, no-store responses; local management UI
-  with sign-in, catalog, scan and compatible browser playback.
-- SQLite data persists; the configured media root is pinned to the database.
-  Use a distinct data directory for a different root. Give the server read-only
-  OS access to media and private access to the database. The filesystem root must
-  be trusted against concurrent hostile OS-level path changes.
-- Every authenticated user can access the single indexed root in this MVP.
-  Per-library family restrictions, multiple roots, password management UI,
-  robust login rate limiting, HLS/transcoding and remote access are not yet
-  implemented. This is not production-hardened.
+```powershell
+.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" serve --media-root "D:\Media" --ffmpeg "C:\ffmpeg\bin\ffmpeg.exe" --ffprobe "C:\ffmpeg\bin\ffprobe.exe"
+```
 
-See [full feature/acceptance roadmap](docs/PRODUCT-PLAN.md), [API v1](docs/API.md)
-and [test notes](docs/TESTING.md). Windows CI and actual device tests are tracked
-separately.
+Direct play sends the original file with authenticated byte ranges. The
+dashboard offers **Convert for browser (720p)** for formats that aren't
+directly supported. Conversion is a fixed CPU H.264/AAC fragmented MP4
+stream, not yet adaptive HLS. Start at a saved offset; continuous seeking in
+converted streams is not promised. Two concurrent conversions, bounded
+memory and time, and cancellation on connection close. Browser playback
+compatibility depends on the browser and encoder.
 
-Do not commit media, private database files, user information, tokens, passwords,
-local paths, certificates or logs to this public project. The earlier
-proof-of-concept based on an existing media server was archived and is not part
-of this Rust engine.
+### Multiple directories
+
+Start once with the primary `--media-root`, then use the local CLI to add a
+separate, non-overlapping directory. Rescan using the dashboard.
+
+```powershell
+.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" add-library --name "Music" --kind music --root "E:\Music"
+```
+
+Types: movies, tv, music, photos, home, mixed. The scanner only reads allowed
+media extensions. A failed/inaccessible root aborts the scan rather than
+marking the previous catalog missing. Stable IDs persist on repeat scans.
+
+Users can search by title/local metadata, filter by library, see favorites,
+recent additions and continue watching, create ordered personal collections,
+play media and view photos. Administrators can create local accounts,
+restrict non-admin accounts to selected libraries, revoke their sessions,
+edit metadata, and see diagnostic counts. Existing viewers have access to
+all libraries unless explicitly restricted; this is not rating-based filtering.
+Use the same-origin dashboard for all local operations.
+
+For metadata, place optional `Movie.json` beside `Movie.mp4` with fields such
+as `{"title":"My Movie","year":2020,"genre":"Adventure","summary":"..." }`.
+Supported fields include title, year, genre, summary, rating, series, season,
+episode, artist, album. Admin edit overrides sidecar data. No internet metadata
+provider or copyrighted artwork download is configured.
+
+### Backup and recovery
+
+```powershell
+.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" backup --output "D:\PrivateBackups\hambone.sqlite3"
+.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneRestored" restore --source "D:\PrivateBackups\hambone.sqlite3"
+.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" reset-password --username admin
+```
+
+Backup uses a consistent SQLite snapshot and integrity check. Restore requires
+a new, nonexistent data directory and revokes all old sessions; it doesn't
+copy or change your media. Store backups privately (they contain account
+hashes and local media catalog). Password changes reset all account sessions.
+
+### Secure LAN access (optional)
+
+Local-only remains the default. Read [secure LAN configuration](docs/SECURE-LAN.md)
+for explicit private-address HTTPS, trusted client certificates, exact hosts,
+Secure cookies, and login limiting. No wildcard/public binding, router
+forwarding, or firewall changes performed automatically. Do not use a browser's
+certificate warning bypass or expose the server through a public proxy.
+
+### Verification and limits
+
+See [API v1](docs/API.md), [feature/acceptance roadmap](docs/PRODUCT-PLAN.md)
+and [test evidence](docs/TESTING.md). The project is still an independently
+built media engine, not complete Plex/Emby parity. Adaptive HLS, GPU conversion,
+subtitles, artwork/cast providers, tuners/DVR, device sync/casting,
+a native Windows service/tray installer, and physical PC acceptance remain
+further work. The separate iOS PWA is deferred at the owner's request.
+
+Media files, private databases, paths, passwords, tokens, certs and logs must
+never be committed to this public repository. Keep media roots trusted and
+read-only to the server OS account; avoid concurrent untrusted filesystem
+changes. The archived wrapper prototype is not part of the current Rust engine.

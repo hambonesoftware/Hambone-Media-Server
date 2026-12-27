@@ -1,32 +1,47 @@
-# API v1 — local Rust server
+# API v1 — Hambone native Rust server
 
-Base URL for this version: `http://127.0.0.1:8096`. The server accepts loopback
-connections only. Use the returned 43-character session token as an
-`Authorization: Bearer …` header for API clients. The same-origin local web UI
-receives a host-only HttpOnly SameSite=Strict cookie; mutating cookie-authenticated
-requests must supply the matching browser Origin. Login response includes the
-token for CLI/API interoperability; the UI never stores it. Do not log tokens.
-Cookie Secure and TLS are required before moving beyond local HTTP loopback.
+Default `http://127.0.0.1:8096`, or an explicitly configured private HTTPS
+address (see [secure LAN](SECURE-LAN.md)). Exact Host/port and Origin are
+validated. Use 43-character opaque bearer tokens in Authorization, or the
+same-origin host-only HttpOnly/SameSite=Strict cookie (Secure on HTTPS).
+Cookie-based mutation requires exact Origin; no CORS or query tokens.
+Avoid logging tokens and private data.
 
-| Method | Path | Authentication | Body / response |
+| Method | Path | Authorization | Payload/result |
 |---|---|---|---|
 | GET | /api/health | None | name, version, api |
-| POST | /api/auth/login | None | username, password → token, expires_at, user; cookie |
-| GET | /api/auth/me | User | id, username, admin |
-| POST | /api/auth/logout | User | 204; revoke session, expire cookie |
-| POST | /api/admin/scan | Admin | configured media root only → media_count |
-| GET | /api/media?limit=50&offset=0 | User | items, limit, offset, total; media IDs, title, size, content_type |
-| GET/HEAD | /api/media/{id}/stream | User | 200 or single Range 206 with content type, length and range; 416 invalid |
-| GET | /api/media/{id}/progress | User | position_ms, duration_ms (nullable), completed |
-| PUT | /api/media/{id}/progress | User | validate and persist those fields for session's user only |
+| POST | /api/auth/login | None | username,password → token,expires_at,user and cookie |
+| GET | /api/auth/me | User | id,username,admin |
+| POST | /api/auth/logout | User | 204; revoke token |
+| POST | /api/auth/password | User | current_password,new_password → 204; revoke all sessions |
+| GET | /api/admin/users | Admin | account and library grant summaries |
+| POST | /api/admin/users | Admin | username,password,admin → 201 |
+| PUT | /api/admin/users/{id}/access | Admin | restricted,libraries (IDs); cannot restrict admins |
+| POST | /api/admin/users/{id}/revoke | Admin | 204; revoke all sessions |
+| GET | /api/admin/diagnostics | Admin | media,library,account,active-session counts |
+| POST | /api/admin/scan | Admin | scan fixed local roots → media_count |
+| GET | /api/libraries | User | permitted id,name,kind, never paths |
+| GET | /api/media?limit=50&offset=0 | User | items/total/limit/offset; optional q,library,view (favorites,continue,recent) |
+| GET | /api/media/{id} | Authorized user | item id,title,size,content_type,library_id,metadata,favorite |
+| PUT | /api/media/{id}/metadata | Admin | optional title,year,genre,summary,rating,series,season,episode,artist,album; 204 |
+| PUT | /api/media/{id}/favorite | Authorized user | favorite bool → 204 |
+| GET/HEAD | /api/media/{id}/stream | Authorized user | full 200, Range 206/416; media bytes |
+| GET | /api/media/{id}/probe | Authorized user | selected FFprobe format/track/chapter fields; 503 if unavailable |
+| GET | /api/transcode/capabilities | User | configured,profile,limits,seekable |
+| GET/HEAD | /api/media/{id}/transcode?start_ms=0 | Authorized user | fMP4 H.264/AAC; 429 busy; 422 encoder error; 503 unconfigured |
+| GET | /api/media/{id}/progress | Authorized user | position_ms,duration_ms (nullable),completed |
+| PUT | /api/media/{id}/progress | Authorized user | persist per account |
+| GET | /api/collections | User | own id,name,media_ids filtered by access |
+| POST | /api/collections | User | name,media_ids; create/replace same-name ordered collection |
+| DELETE | /api/collections/{id} | Owner | remove collection, not media |
 
-MVP users share one configured media root. Local admin creates accounts via CLI.
-The indexed media root is never accepted from HTTP. No URL query-string token
-authorization, no remote media URLs, no cross-origin credentials. Media
-supported by the browser may be played directly using same-origin cookie auth.
-Future separately hosted iOS PWA must use a trusted same-origin HTTPS
-deployment, not public GitHub Pages fetching insecure LAN HTTP, and should
-reuse versioned APIs rather than reimplement auth or database functions.
-
-Use solid client capability negotiation before FFmpeg transcode/HLS; unsupported
-codec handling is explicitly future work.
+Restriction changes apply to new API/stream requests. An already-open media
+response may continue until disconnected; revocation prevents future requests.
+FFmpeg/FFprobe binaries and local library roots can only be configured by the
+local PC operator, never via HTTP. No arbitrary encoder arguments, remote file
+URLs, or HTTP-supplied filesystem paths. API page limit 1–200; no private OS
+paths in responses. A transcode stream is not byte-range seekable and must be
+restarted with an offset; it can stop on timeout, output ceiling, or codec error.
+HEVC/HDR tone mapping, adaptive bitrate, track selection, and native player
+acceptance are not implemented. Direct browser playback depends on browser
+codec support. No iOS PWA is supplied in this release.

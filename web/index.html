@@ -22,10 +22,24 @@
 <section id="dashboard" hidden>
 <div class="card toolbar"><div><h1>Your library</h1><p id="identity"></p></div><div><button id="scan" hidden>Scan library</button><button id="refresh">Refresh</button><button id="logout">Sign out</button></div></div>
 <p id="status" role="status"></p>
-<div class="card player" id="player-card" hidden><h2 id="playing-title"></h2><video id="video" controls playsinline preload="metadata"></video><p>Direct playback uses the Rust range-stream endpoint. Unsupported codecs require future transcoding.</p></div>
+<div class="card filters">
+<label>Search<input id="search" type="search" placeholder="Titles, artists, genres"></label>
+<label>Library<select id="library-filter"><option value="">All libraries</option></select></label>
+<label>View<select id="view"><option value="">All media</option><option value="continue">Continue watching</option><option value="recent">Recently added</option><option value="favorites">Favorites</option></select></label>
+<button id="search-btn">Search</button>
+</div>
+<details class="card" id="collections"><summary>My playlists &amp; collections</summary><form id="collection-form"><label>Collection name<input id="collection-name" maxlength="100" required></label><p>Use “Add to collection” on a media card, then save.</p><p id="collection-count"></p><button>Save collection</button><button type="button" id="clear-collection">Clear selection</button></form><div id="collection-list"></div></details>
+<details class="card" id="admin-panel" hidden><summary>Server administration</summary>
+<p id="diagnostics"></p><p id="library-info"></p><p>Use the local <code>add-library</code> command to add a trusted directory.</p>
+<form id="create-account"><h3>Create local account</h3><label>Username<input id="new-username" autocomplete="off" required maxlength="64"></label><label>Password<input id="new-password" type="password" autocomplete="new-password" minlength="12" required maxlength="1024"></label><label><input type="checkbox" id="new-admin"> Administrator</label><button>Create account</button></form>
+<h3>Accounts &amp; library permissions</h3><div id="accounts"></div></details>
+<details class="card"><summary>My password</summary><form id="change-password"><label>Current password<input id="old-password" type="password" autocomplete="current-password" required></label><label>New password<input id="change-new-password" type="password" autocomplete="new-password" minlength="12" required></label><button>Change password &amp; sign out</button></form></details>
+<div class="card player" id="player-card" hidden><h2 id="playing-title"></h2><video id="video" controls playsinline preload="metadata"></video><img id="photo" hidden alt="Selected photo"><p id="playback-mode">Direct playback uses the Rust range-stream endpoint.</p><button id="transcode" hidden>Convert for browser (720p)</button><button id="next-track" hidden>Next in collection</button></div>
 <div class="library" id="media"></div><nav><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></nav>
 </section>
-</main>
-<footer>Loopback development server · media files remain on your PC</footer>
+<dialog id="technical-dialog"><h2>Technical information</h2><pre id="technical-info"></pre><button id="technical-close">Close</button></dialog><dialog id="metadata-dialog"><h2 id="metadata-heading"></h2><form id="metadata-form">
+<label>Title<input name="title" maxlength="200"></label><label>Year<input name="year" type="number" min="1800" max="2200"></label><label>Genre<input name="genre"></label><label>Summary<textarea name="summary" maxlength="4096"></textarea></label><label>Rating<input name="rating"></label><label>Series<input name="series"></label><label>Season<input name="season" type="number" min="0"></label><label>Episode<input name="episode" type="number" min="0"></label><label>Artist<input name="artist"></label><label>Album<input name="album"></label><button>Save metadata</button><button type="button" id="metadata-cancel">Cancel</button>
+</form></dialog></main>
+<footer>Local accounts · media files remain on your PC</footer>
 </body>
 </html>

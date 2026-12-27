@@ -14,3 +14,7 @@
 *.pfx
 
 /.hambone-data/
+/dist/
+*.sqlite3
+*.sqlite3-*
+launcher.json

@@ -15,7 +15,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 binary = pathlib.Path(os.environ.get("HAMBONE_BIN", ROOT / "target/debug/hambone-media-server"))
-browser_path = os.environ.get("CHROMIUM_BIN", "/usr/bin/chromium")
+browser_path = os.environ.get("CHROMIUM_BIN")
 
 with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
     root = pathlib.Path(td)
@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.get_by_role("button", name="Sign in").click()
             page.get_by_text("Your library").wait_for()
             page.get_by_role("button", name="Scan library").click()
+            page.get_by_role("heading", name="Synthetic sample").wait_for()
+            page.get_by_role("button", name="♡ Favorite", exact=True).click()
+            page.get_by_role("button", name="♥ Favorite", exact=True).wait_for()
+            page.locator("#view").select_option("favorites")
             page.get_by_role("heading", name="Synthetic sample").wait_for()
             page.get_by_role("button", name="Play", exact=True).click()
             page.wait_for_function("document.querySelector('video').readyState >= 2")

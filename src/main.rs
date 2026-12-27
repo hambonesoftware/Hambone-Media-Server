@@ -1,3 +1,9 @@
+mod catalog;
+mod management;
+mod ops;
+mod probe;
+mod security;
+mod transcode;
 use anyhow::{anyhow, bail, Context};
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
@@ -5,14 +11,15 @@ use argon2::{
 };
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Path as AxPath, Query, Request, State},
+    extract::{DefaultBodyLimit, Path as AxPath, Query, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    middleware::{self, Next},
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use catalog::authorized_media_path;
 use clap::{Parser, Subcommand};
 use rand::{rngs::OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -37,7 +44,7 @@ const MAX_SCAN_ENTRIES: usize = 250_000;
 #[derive(Parser)]
 #[command(
     name = "hambone-media-server",
-    about = "Original LAN-first media server (loopback MVP)"
+    about = "Original LAN-first media server"
 )]
 struct Cli {
     #[arg(long, global = true, default_value = ".hambone-data")]
@@ -54,22 +61,61 @@ enum Command {
         #[arg(long)]
         admin: bool,
     },
-    /// Serve on IPv4 loopback, never all interfaces. Choose an explicit media directory.
+    /// Check whether at least one local administrator exists.
+    CheckAdmin,
+    /// Reset a local account password and revoke all its sessions (local operator only).
+    ResetPassword {
+        #[arg(long)]
+        username: String,
+    },
+    /// Write a consistent private database snapshot to a new file.
+    Backup {
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Restore a backup into a new data directory (never overwrites).
+    Restore {
+        #[arg(long)]
+        source: PathBuf,
+    },
+    /// Add an explicitly chosen local media directory to the catalog.
+    AddLibrary {
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "mixed")]
+        kind: String,
+        #[arg(long)]
+        root: PathBuf,
+    },
+    /// Serve locally by default or explicitly on a private HTTPS address.
     Serve {
         #[arg(long)]
         media_root: PathBuf,
         #[arg(long, default_value_t = 8096)]
         port: u16,
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: std::net::IpAddr,
+        #[arg(long, requires = "tls_key")]
+        tls_cert: Option<PathBuf>,
+        #[arg(long, requires = "tls_cert")]
+        tls_key: Option<PathBuf>,
+        #[arg(long = "host", requires = "tls_cert")]
+        hosts: Vec<String>,
+        #[arg(long)]
+        ffmpeg: Option<PathBuf>,
+        #[arg(long)]
+        ffprobe: Option<PathBuf>,
     },
 }
 
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
-    root: Arc<PathBuf>,
     dummy_hash: Arc<String>,
     hash_gate: Arc<Semaphore>,
     scan_gate: Arc<Semaphore>,
+    transcoder: transcode::Transcoder,
+    probe: probe::Probe,
 }
 
 #[derive(Debug)]
@@ -217,6 +263,7 @@ fn open_database(path: &Path) -> anyhow::Result<Connection> {
         CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY, rel_path TEXT NOT NULL UNIQUE, title TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), present INTEGER NOT NULL CHECK(present IN(0,1)));
         CREATE TABLE IF NOT EXISTS progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, position_ms INTEGER NOT NULL CHECK(position_ms>=0), duration_ms INTEGER, completed INTEGER NOT NULL CHECK(completed IN(0,1)), PRIMARY KEY(user_id,media_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
+    catalog::migrate(&conn)?;
     Ok(conn)
 }
 fn create_user(
@@ -324,17 +371,17 @@ async fn login(
     })
     .await
     .map_err(|_| ApiError::internal())?;
-    let (user, _) = found.filter(|_| valid).ok_or_else(ApiError::unauthorized)?;
+    let (user, verified_hash) = found.filter(|_| valid).ok_or_else(ApiError::unauthorized)?;
     let token = new_token();
     let hash = token_hash(&token);
     let expires_at = now() + SESSION_SECONDS;
     let uid = user.id;
     db(&state, move |c| {
         c.execute("DELETE FROM sessions WHERE expires_at<=?1", [now()])?;
-        c.execute(
-            "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?1,?2,?3)",
-            params![hash, uid, expires_at],
-        )?;
+        if c.execute(
+            "INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?1,id,?3 FROM users WHERE id=?2 AND password_hash=?4",
+            params![hash, uid, expires_at, verified_hash],
+        )?!=1 {return Err(ApiError::unauthorized());}
         Ok(())
     })
     .await?;
@@ -388,6 +435,10 @@ fn media_mime(path: &Path) -> Option<&'static str> {
         "ogg" => Some("audio/ogg"),
         "opus" => Some("audio/ogg"),
         "aac" => Some("audio/aac"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
         _ => None,
     }
 }
@@ -429,6 +480,9 @@ fn collect_media(root: &Path) -> ApiResult<Vec<ScanEntry>> {
             .to_str()
             .ok_or_else(ApiError::internal)?
             .to_owned();
+        if rel.chars().any(|c| c.is_control()) {
+            continue;
+        }
         let title = item
             .path()
             .file_stem()
@@ -452,79 +506,10 @@ async fn scan(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Js
             "Administrator required",
         ));
     }
-    let permit = state
-        .scan_gate
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::busy())?;
-    let root = state.root.clone();
-    let entries = tokio::task::spawn_blocking(move || collect_media(&root))
-        .await
-        .map_err(|_| ApiError::internal())??;
-    let count = entries.len();
-    db(&state,move|c|{
-        let _permit=permit;
-        let tx=c.transaction()?;
-        tx.execute("UPDATE media SET present=0",[])?;
-        {let mut insert=tx.prepare("INSERT INTO media(rel_path,title,size,present) VALUES(?1,?2,?3,1) ON CONFLICT(rel_path) DO UPDATE SET title=excluded.title,size=excluded.size,present=1")?;
-        for row in entries {insert.execute(params![row.rel,row.title,row.size])?;}}
-        tx.commit()?;Ok(())
-    }).await?;
+    let count = catalog::scan_all(&state).await?;
     Ok(Json(ScanOutput { media_count: count }))
 }
-#[derive(Debug, Serialize)]
-struct Media {
-    id: i64,
-    title: String,
-    size: i64,
-    content_type: String,
-}
-#[derive(Deserialize)]
-struct Page {
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
-#[derive(Serialize)]
-struct MediaPage {
-    items: Vec<Media>,
-    limit: i64,
-    offset: i64,
-    total: i64,
-}
-async fn list_media(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(page): Query<Page>,
-) -> ApiResult<Json<MediaPage>> {
-    authenticated(&state, &headers).await?;
-    let limit = page.limit.unwrap_or(50);
-    let offset = page.offset.unwrap_or(0);
-    if !(1..=200).contains(&limit) || offset < 0 {
-        return Err(ApiError::bad("limit must be 1-200 and offset nonnegative"));
-    }
-    Ok(Json(db(&state,move|c|{
-        let total=c.query_row("SELECT COUNT(*) FROM media WHERE present=1",[],|r|r.get(0))?;
-        let mut stmt=c.prepare("SELECT id,title,size,rel_path FROM media WHERE present=1 ORDER BY id LIMIT ?1 OFFSET ?2")?;
-        let rows=stmt.query_map(params![limit,offset],|r| {
-            let path:String=r.get(3)?;
-            Ok(Media{id:r.get(0)?,title:r.get(1)?,size:r.get(2)?,content_type:media_mime(Path::new(&path)).unwrap_or("application/octet-stream").into()})
-        })?;
-        let items=rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(MediaPage{items,limit,offset,total})
-    }).await?))
-}
-async fn relative_media_path(state: &AppState, id: i64) -> ApiResult<String> {
-    db(state, move |c| {
-        c.query_row(
-            "SELECT rel_path FROM media WHERE id=?1 AND present=1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(ApiError::not_found)
-    })
-    .await
-}
+
 fn relative_path_is_safe(p: &Path) -> bool {
     !p.as_os_str().is_empty()
         && p.components()
@@ -578,19 +563,9 @@ async fn stream(
     headers: HeaderMap,
     method: Method,
 ) -> ApiResult<Response> {
-    authenticated(&state, &headers).await?;
-    let rel = relative_media_path(&state, id).await?;
-    let rel = Path::new(&rel);
-    if !relative_path_is_safe(rel) {
-        return Err(ApiError::not_found());
-    }
-    let mime = media_mime(rel).ok_or_else(ApiError::not_found)?;
-    let path = tokio::fs::canonicalize(state.root.join(rel))
-        .await
-        .map_err(|_| ApiError::not_found())?;
-    if !path.starts_with(state.root.as_path()) {
-        return Err(ApiError::not_found());
-    }
+    let u = authenticated(&state, &headers).await?;
+    let path = authorized_media_path(&state, u.id, id).await?;
+    let mime = media_mime(&path).ok_or_else(ApiError::not_found)?;
     let mut file = tokio::fs::File::open(&path)
         .await
         .map_err(|_| ApiError::not_found())?;
@@ -650,7 +625,7 @@ async fn get_progress(
 ) -> ApiResult<Json<Progress>> {
     let u = authenticated(&state, &headers).await?;
     Ok(Json(db(&state,move|c|{
-        if c.query_row("SELECT 1 FROM media WHERE id=?1 AND present=1",[id],|r|r.get::<_,i64>(0)).optional()?.is_none(){return Err(ApiError::not_found())}
+        if !catalog::can_access(c,u.id,id)? {return Err(ApiError::not_found())}
         Ok(c.query_row("SELECT position_ms,duration_ms,completed FROM progress WHERE user_id=?1 AND media_id=?2",params![u.id,id],|r|Ok(Progress{position_ms:r.get(0)?,duration_ms:r.get(1)?,completed:r.get(2)?})).optional()?.unwrap_or(Progress{position_ms:0,duration_ms:None,completed:false}))
     }).await?))
 }
@@ -664,61 +639,10 @@ async fn set_progress(
     validate_progress(&progress)?;
     let row = progress.clone();
     db(&state,move|c|{
-        if c.query_row("SELECT 1 FROM media WHERE id=?1 AND present=1",[id],|r|r.get::<_,i64>(0)).optional()?.is_none(){return Err(ApiError::not_found())}
+        if !catalog::can_access(c,u.id,id)? {return Err(ApiError::not_found())}
         c.execute("INSERT INTO progress(user_id,media_id,position_ms,duration_ms,completed) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(user_id,media_id) DO UPDATE SET position_ms=excluded.position_ms,duration_ms=excluded.duration_ms,completed=excluded.completed",params![u.id,id,row.position_ms,row.duration_ms,row.completed])?;Ok(())
     }).await?;
     Ok(Json(progress))
-}
-fn local_host(host: &str) -> bool {
-    let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
-        return false;
-    };
-    matches!(authority.host(), "127.0.0.1" | "localhost")
-        && !host.contains('@')
-        && authority.port().map_or(true, |p| p.as_u16() != 0)
-}
-async fn headers_middleware(request: Request, next: Next) -> Response {
-    let h = request.headers();
-    let host = h.get(header::HOST).and_then(|v| v.to_str().ok());
-    // Loopback-only dev server: reject DNS rebinding and unexpected origins.
-    if h.contains_key(header::HOST) && !host.is_some_and(local_host) {
-        return ApiError::new(StatusCode::FORBIDDEN, "Loopback host required").into_response();
-    }
-    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    let same_origin = host
-        .zip(origin)
-        .is_some_and(|(host, origin)| origin == format!("http://{host}"));
-    let unsafe_method = !matches!(
-        *request.method(),
-        Method::GET | Method::HEAD | Method::OPTIONS
-    );
-    if h.contains_key(header::ORIGIN) && !same_origin
-        || (unsafe_method
-            && cookie_token(h).is_some()
-            && !h.contains_key(header::AUTHORIZATION)
-            && !same_origin)
-    {
-        return ApiError::new(StatusCode::FORBIDDEN, "Same-origin request required")
-            .into_response();
-    }
-    let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    response.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
-    response.headers_mut().insert(
-        "cross-origin-resource-policy",
-        HeaderValue::from_static("same-origin"),
-    );
-    response
 }
 async fn admin_page() -> impl IntoResponse {
     axum::response::Html(include_str!("../web/index.html"))
@@ -735,28 +659,52 @@ async fn admin_css() -> impl IntoResponse {
         include_str!("../web/style.css"),
     )
 }
+#[cfg(test)]
 fn router(state: AppState) -> Router {
+    router_with_security(state, security::Security::loopback())
+}
+fn router_with_security(state: AppState, policy: security::Security) -> Router {
     Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css))
         .route("/api/health",get(||async{Json(serde_json::json!({"name":"Hambone Media Server","version":env!("CARGO_PKG_VERSION"),"api":1}))}))
         .route("/api/auth/login",post(login)).route("/api/auth/me",get(me)).route("/api/auth/logout",post(logout))
-        .route("/api/admin/scan",post(scan)).route("/api/media",get(list_media))
+        .route("/api/admin/scan",post(scan)).route("/api/media",get(catalog::browse))
+        .route("/api/libraries",get(catalog::libraries))
+        .route("/api/media/{id}",get(catalog::item))
+        .route("/api/media/{id}/probe",get(probe::inspect))
+        .route("/api/media/{id}/favorite",axum::routing::put(catalog::favorite))
+        .route("/api/media/{id}/metadata",axum::routing::put(catalog::set_metadata))
+        .route("/api/admin/users",get(management::accounts).post(management::add_account))
+        .route("/api/admin/diagnostics",get(ops::diagnostics))
+        .route("/api/admin/users/{id}/access",axum::routing::put(management::set_access))
+        .route("/api/admin/users/{id}/revoke",post(management::revoke_sessions))
+        .route("/api/auth/password",post(management::change_password))
+        .route("/api/collections",get(management::collections).post(management::save_collection))
+        .route("/api/collections/{id}",axum::routing::delete(management::delete_collection))
         .route("/api/media/{id}/stream",get(stream).head(stream))
+        .route("/api/transcode/capabilities",get(transcode::capabilities))
+        .route("/api/media/{id}/transcode",get(transcode::stream).head(transcode::stream))
         .route("/api/media/{id}/progress",get(get_progress).put(set_progress))
-        .layer(DefaultBodyLimit::max(8192)).layer(middleware::from_fn(headers_middleware)).with_state(state)
+        .layer(DefaultBodyLimit::max(8192)).layer(middleware::from_fn_with_state(policy, security::middleware)).with_state(state)
 }
 fn state(conn: Connection, root: PathBuf) -> anyhow::Result<AppState> {
-    pin_root(&conn, &root)?;
+    catalog::pin_primary(&conn, &root)?;
     Ok(AppState {
         db: Arc::new(Mutex::new(conn)),
-        root: Arc::new(root),
         dummy_hash: Arc::new(hash_password("dummy-hash-only-no-user")?),
         hash_gate: Arc::new(Semaphore::new(2)),
         scan_gate: Arc::new(Semaphore::new(1)),
+        transcoder: transcode::Transcoder::disabled(),
+        probe: probe::Probe::disabled(),
     })
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if let Command::Restore { source } = &cli.command {
+        ops::restore_new(source, &cli.data_dir)?;
+        println!("Restored database into new data directory. All previous sessions were revoked.");
+        return Ok(());
+    }
     let mut conn = open_database(&cli.data_dir)?;
     match cli.command {
         Command::CreateUser { username, admin } => {
@@ -771,10 +719,47 @@ async fn main() -> anyhow::Result<()> {
             println!("Local user created.");
             Ok(())
         }
-        Command::Serve { media_root, port } => {
-            if port == 0 {
-                bail!("Choose a nonzero port")
+        Command::Restore { .. } => unreachable!(),
+        Command::CheckAdmin => {
+            let admins: i64 =
+                conn.query_row("SELECT COUNT(*) FROM users WHERE admin=1", [], |r| r.get(0))?;
+            if admins == 0 {
+                bail!("No local administrator. Create one with create-user --admin")
             }
+            println!("Local administrator exists.");
+            Ok(())
+        }
+        Command::Backup { output } => {
+            ops::backup(&conn, &output)?;
+            println!("Private database backup verified.");
+            Ok(())
+        }
+        Command::ResetPassword { username } => {
+            let password = Zeroizing::new(rpassword::prompt_password("New local password: ")?);
+            let confirm = Zeroizing::new(rpassword::prompt_password("Confirm password: ")?);
+            if *password != *confirm {
+                bail!("Passwords do not match")
+            }
+            ops::reset_password(&mut conn, &username, &password)?;
+            println!("Password reset. Sessions revoked.");
+            Ok(())
+        }
+        Command::AddLibrary { name, kind, root } => {
+            catalog::add_library(&conn, &name, &kind, &root)?;
+            println!("Library added. Scan from the dashboard.");
+            Ok(())
+        }
+        Command::Serve {
+            media_root,
+            port,
+            bind,
+            tls_cert,
+            tls_key,
+            hosts,
+            ffmpeg,
+            ffprobe,
+        } => {
+            let policy = security::Security::new(bind, port, tls_cert.is_some(), hosts)?;
             let root = media_root
                 .canonicalize()
                 .context("Media root must be an existing local directory")?;
@@ -788,17 +773,15 @@ async fn main() -> anyhow::Result<()> {
                     "Create a local administrator first with create-user --username admin --admin"
                 )
             }
-            let app = router(state(conn, root)?);
-            let listener =
-                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-            println!(
-                "Hambone Media Server at http://127.0.0.1:{port} (loopback only); Ctrl+C to stop."
-            );
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = tokio::signal::ctrl_c().await;
-                })
-                .await?;
+            let mut server = state(conn, root)?;
+            if let Some(path) = ffmpeg {
+                server.transcoder = transcode::Transcoder::configured(path)?;
+            }
+            if let Some(path) = ffprobe {
+                server.probe = probe::Probe::configured(path)?;
+            }
+            let app = router_with_security(server, policy.clone());
+            security::serve(app, policy, tls_cert, tls_key).await?;
             Ok(())
         }
     }
@@ -851,7 +834,10 @@ mod tests {
         json: Option<serde_json::Value>,
         range: Option<&str>,
     ) -> (StatusCode, HeaderMap, axum::body::Bytes) {
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8096");
         if let Some(t) = token {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
@@ -972,6 +958,264 @@ mod tests {
             app.oneshot(req).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
+    }
+    #[tokio::test]
+    async fn multiple_libraries_family_permissions_metadata_and_collections() {
+        let temp = tempfile::tempdir().unwrap();
+        let movies = temp.path().join("movies");
+        let music = temp.path().join("music");
+        std::fs::create_dir(&movies).unwrap();
+        std::fs::create_dir(&music).unwrap();
+        std::fs::write(movies.join("same.mp4"), b"movie").unwrap();
+        std::fs::write(music.join("same.mp4"), b"music").unwrap();
+        std::fs::write(
+            movies.join("same.json"),
+            br#"{"title":"Local metadata title","year":2020,"genre":"Adventure"}"#,
+        )
+        .unwrap();
+        let mut c = open_database(&temp.path().join("db")).unwrap();
+        create_user(&mut c, "admin", "admin-password-123", true).unwrap();
+        create_user(&mut c, "family", "family-password-123", false).unwrap();
+        catalog::pin_primary(&c, &movies.canonicalize().unwrap()).unwrap();
+        catalog::add_library(&c, "Music", "music", &music).unwrap();
+        assert!(catalog::add_library(&c, "Overlap", "mixed", &movies).is_err());
+        let app = router(state(c, movies.canonicalize().unwrap()).unwrap());
+        let admin = get_token(&app, "admin", "admin-password-123").await;
+        let family = get_token(&app, "family", "family-password-123").await;
+        assert_eq!(
+            call(
+                &app,
+                Method::POST,
+                "/api/admin/scan",
+                Some(&admin),
+                None,
+                None
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let (_, _, body) = call(&app, Method::GET, "/api/media", Some(&admin), None, None).await;
+        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(page["total"], 2);
+        let items = page["items"].as_array().unwrap();
+        let movie = items.iter().find(|x| x["library_id"] == 1).unwrap();
+        let song = items.iter().find(|x| x["library_id"] == 2).unwrap();
+        assert_eq!(movie["title"], "Local metadata title");
+        let movie_id = movie["id"].as_i64().unwrap();
+        let song_id = song["id"].as_i64().unwrap();
+        assert_ne!(movie_id, song_id);
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            "/api/admin/users",
+            Some(&admin),
+            None,
+            None,
+        )
+        .await;
+        let accounts: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let family_id = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["username"] == "family")
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let access = format!("/api/admin/users/{family_id}/access");
+        let payload = serde_json::json!({"restricted":true,"libraries":[2]});
+        assert_eq!(
+            call(
+                &app,
+                Method::PUT,
+                &access,
+                Some(&family),
+                Some(payload.clone()),
+                None
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::PUT,
+                &access,
+                Some(&admin),
+                Some(payload),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        for suffix in ["", "/stream", "/progress", "/transcode", "/probe"] {
+            assert_eq!(
+                call(
+                    &app,
+                    Method::GET,
+                    &format!("/api/media/{movie_id}{suffix}"),
+                    Some(&family),
+                    None,
+                    None
+                )
+                .await
+                .0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            &format!("/api/media/{song_id}/stream"),
+            Some(&family),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(body.as_ref(), b"music");
+        let (_, _, body) = call(&app, Method::GET, "/api/media", Some(&family), None, None).await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["total"],
+            1
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::PUT,
+                &format!("/api/media/{song_id}/favorite"),
+                Some(&family),
+                Some(serde_json::json!({"favorite":true})),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            "/api/media?view=favorites",
+            Some(&family),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["total"],
+            1
+        );
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            "/api/media?view=favorites",
+            Some(&admin),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["total"],
+            0
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::POST,
+                "/api/collections",
+                Some(&family),
+                Some(serde_json::json!({"name":"My collection","media_ids":[movie_id]})),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::POST,
+                "/api/collections",
+                Some(&family),
+                Some(serde_json::json!({"name":"My collection","media_ids":[song_id]})),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            "/api/collections",
+            Some(&admin),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(body.as_ref(), b"[]");
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            "/api/collections",
+            Some(&family),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()[0]["media_ids"][0],
+            song_id
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::PUT,
+                &format!("/api/media/{movie_id}/metadata"),
+                Some(&admin),
+                Some(serde_json::json!({"title":"Manual edit"})),
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call(
+                &app,
+                Method::POST,
+                "/api/admin/scan",
+                Some(&admin),
+                None,
+                None
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let (_, _, body) = call(
+            &app,
+            Method::GET,
+            "/api/media?q=Manual",
+            Some(&admin),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["items"][0]["id"],
+            movie_id
+        );
+        assert_eq!(call(&app,Method::POST,"/api/auth/password",Some(&family),Some(serde_json::json!({"current_password":"family-password-123","new_password":"changed-family-password"})),None).await.0,StatusCode::NO_CONTENT);
+        assert_eq!(
+            call(&app, Method::GET, "/api/auth/me", Some(&family), None, None)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let _ = get_token(&app, "family", "changed-family-password").await;
     }
     #[tokio::test]
     async fn original_server_end_to_end() {

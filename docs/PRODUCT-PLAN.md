@@ -39,10 +39,17 @@ subscription required for local media and accounts.
 
 ## Feature matrix
 
-Status at design baseline: all features below require implementation and
-verification; the first Rust MVP will cover a narrow slice (local auth, catalog,
-direct byte-range streaming, progress). Do not claim Plex/Emby parity from API
-stubs.
+Current 0.2 baseline: the Rust service now includes local account management,
+per-library family grants, multiple roots, local JSON metadata and manual edits,
+search/favorites/resume/recent views, private ordered collections, photo
+display, FFprobe technical data, bounded fixed-profile H.264/AAC conversion,
+private HTTPS with login limiting, SQLite backup/restore, and a Windows launcher
+script. Linux unit and actual HTTP/HTTPS transcoding smoke tests passed.
+The table below defines broader product acceptance, not a claim of parity.
+iOS PWA is explicitly deferred. Remaining work includes adaptive HLS, track/
+subtitle selection, hardware codec profiles, ratings, external artwork/
+metadata providers, automated library monitoring, full Windows lifecycle,
+live TV/DVR, casting/sync and real device acceptance.
 
 | Domain | Required planned capability | Acceptance evidence |
 |---|---|---|
@@ -76,7 +83,7 @@ rather than promised.
 2. Rust modularization, admin browser UI and library/user management;
    Windows release build and one-click local setup, real PC test.
 3. FFmpeg probing and playback policy engine/HLS; metadata, watch state, search.
-4. Separate iOS PWA repo; same-origin HTTPS and local auth; playback acceptance.
+4. Separate iOS PWA repo (deferred explicitly); same-origin HTTPS and local auth; playback acceptance.
 5. Family permissions, playlists/collections, audio/photos, offline,
    live TV/DVR, casting, monitoring, backup and optional encrypted remote access.
 6. Feature-by-feature parity validation. Only claim completed capabilities with

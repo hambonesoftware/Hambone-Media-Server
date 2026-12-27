@@ -14,10 +14,43 @@ jobs:
       - run: rustup default stable
       - run: cargo test --locked --all-targets
       - run: cargo build --locked --release
+      - name: Install smoke-test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install pexpect
+      - name: Run real HTTP and HTTPS tests
+        if: runner.os == 'Linux'
+        env:
+          HAMBONE_BIN: ${{ github.workspace }}/target/release/hambone-media-server
+          HAMBONE_TEST_FFMPEG: /usr/bin/ffmpeg
+        run: |
+          cargo test --locked real_ffmpeg_playback_when_explicitly_configured
+          python3 tests/http_smoke.py
+          python3 tests/tls_smoke.py
+      - name: Stage Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/hambone-media-server.exe,windows/Start-Hambone.ps1,windows/Start-Hambone.cmd,README.md -Destination dist
       - name: Package Windows executable
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: Hambone-Media-Server-windows-x64
-          path: target/release/hambone-media-server.exe
+          path: dist/
           if-no-files-found: error
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo build --locked
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install pexpect playwright
+          python3 -m playwright install --with-deps chromium
+      - run: python3 tests/browser_smoke.py

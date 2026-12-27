@@ -1,23 +1,42 @@
 # Verification
 
-## Verified on development Linux host
+## Native 0.2 development build
 
-- Installed official Rust toolchain, generated Cargo.lock, ran `cargo check --locked`, `cargo fmt`, `cargo test --locked --all-targets` (4 tests with multiple assertions), and `cargo build --locked`.
-- Router tests: local accounts and password handling, admin-only scan, unauthenticated/invalid login rejection, complete and single-range bytes (206/416/HEAD), path traversal rejection, per-user progress, missing files, session logout/expiry, browser cookie controls, origin/host guard.
-- Actual compiled binary/socket smoke: `python tests/http_smoke.py` passed. Created a test-only account via interactive password prompt, launched on a random loopback port, checked embedded admin page, login rejection and success, origin restriction, cookie auth, scanned a temporary synthetic video, verified partial bytes and full VP8 media returned exactly (FFprobe validation), saved/read progress and revoked session on logout. No personal media or credentials used.
-- Browser playback smoke script is included but could not run because Chromium executable was absent and the official browser download was unavailable (HTTP 403). Do not claim visual browser playback or native device playback verified.
-- Windows CI configured for locked tests and release build/artifact. Actual run outcome, PC and iPhone acceptance still pending.
+Verified on a Linux development host using original synthetic media and
+disposable accounts, not the owner's PC or media:
+
+- Ten Rust tests passed with actual FFmpeg enabled, including authentication,
+  direct ranges, path traversal, origin/cookie policy, rate limiting, library
+  isolation (catalog, direct stream, progress, probe and transcode), local
+  metadata overrides, private favorites/collections, password changes,
+  backups/restores, and FFmpeg process/stream cleanup.
+- Actual compiled binary through HTTP: login and logout, byte-range response
+  and returned VP8 video verified with FFprobe; GET and HEAD on transcode,
+  converted fragmented MP4 verified to contain H.264, source probe, personal
+  favorites and collections, saved progress. No user content.
+- Actual executable HTTPS smoke: ephemeral trusted certificate authority,
+  hostname/port and origin validation, Secure cookie, plaintext/unsafe binding
+  rejection, logout revocation, and forged-forwarded-IP rate limiting.
+- JavaScript source syntax check passed. Real browser visual playback and
+  keyboard/accessibility review are separate; the earlier browser test could
+  not start Chromium on the development host.
+- Windows/Linux locked release-build workflow is configured; check Actions
+  for the actual new run result. Real Windows install/launcher, LAN client
+  and iOS acceptance are not verified. iOS PWA deferred.
 
 ## Repeat locally
 
 ```sh
 cargo fmt --check
-cargo test --locked --all-targets
+HAMBONE_TEST_FFMPEG=/usr/bin/ffmpeg cargo test --locked --all-targets
 cargo build --locked
+python tests/http_smoke.py
+python tests/tls_smoke.py
+node --check web/app.js
 ```
 
-Optional Linux live HTTP fixture test: install FFmpeg/FFprobe and Python
-`pexpect`; run `python tests/http_smoke.py`. Optional browser fixture smoke also
-requires Python Playwright and a Chromium binary (`CHROMIUM_BIN`); run
-`python tests/browser_smoke.py`. Both generate disposable test video and random
-test credentials locally. They do not touch user media.
+Linux smoke scripts need FFmpeg, FFprobe, OpenSSL and Python pexpect. The
+test-only encoder environment variable activates the real FFmpeg unit test.
+Optional browser fixture test needs Python Playwright and a Chromium binary
+(`CHROMIUM_BIN`), then `python tests/browser_smoke.py`. Tests create temporary
+fixtures, never read user media, and never change firewall settings.

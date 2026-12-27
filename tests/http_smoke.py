@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import secrets
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
     url=f"http://127.0.0.1:{port}"
-    server=subprocess.Popen([str(binary),"--data-dir",str(data),"serve","--media-root",str(media),"--port",str(port)],
+    server=subprocess.Popen([str(binary),"--data-dir",str(data),"serve","--media-root",str(media),"--port",str(port),"--ffmpeg",shutil.which("ffmpeg"),"--ffprobe",shutil.which("ffprobe")],
                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     jar=http.cookiejar.CookieJar();client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     def request(path,method="GET",payload=None,extra=None):
@@ -62,12 +63,24 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         received=root/"received.webm";received.write_bytes(full)
         probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name","-of","csv=p=0",str(received)],check=True,capture_output=True,text=True)
         assert probe.stdout.strip()=="vp8"
+        capabilities=json.loads(request("/api/transcode/capabilities")[2]);assert capabilities["configured"]
+        tech=json.loads(request(f"/api/media/{item['id']}/probe")[2]);assert tech["streams"][0]["codec_name"]=="vp8"
+        trans=f"/api/media/{item['id']}/transcode?start_ms=500"
+        assert request(trans,method="HEAD")[0]==200
+        status,headers,converted=request(trans);assert status==200;assert converted[4:8]==b"ftyp"
+        target=root/"converted.mp4";target.write_bytes(converted)
+        probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name","-of","csv=p=0",str(target)],check=True,capture_output=True,text=True)
+        assert probe.stdout.strip()=="h264"
+        assert request(f"/api/media/{item['id']}/favorite","PUT",{"favorite":True})[0]==204
+        assert json.loads(request("/api/media?view=favorites")[2])["total"]==1
+        assert request("/api/collections","POST",{"name":"Smoke playlist","media_ids":[item["id"]]})[0]==204
+        assert json.loads(request("/api/collections")[2])[0]["media_ids"]==[item["id"]]
         progress=f"/api/media/{item['id']}/progress"
         assert request(progress,"PUT",{"position_ms":1200,"duration_ms":3000,"completed":False})[0]==200
         assert json.loads(request(progress)[2])["position_ms"]==1200
         assert request("/api/auth/logout","POST")[0]==204
         assert request(path)[0]==401
-        print("PASS: real Rust binary/HTTP login, cookie auth, origin guard, scan, streamed byte range, complete VP8 file verification, resume progress, logout")
+        print("PASS: real Rust binary/HTTP login, cookie auth, origin guard, scan, streamed byte range, complete VP8 and FFmpeg H.264 conversion, FFprobe inspection, favorites, playlists, resume progress, logout")
     finally:
         server.terminate()
         try:server.wait(timeout=10)
