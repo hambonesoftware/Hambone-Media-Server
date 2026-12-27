@@ -91,14 +91,15 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             until(lambda: video.evaluate("v => v.currentTime") >= 2, "seek did not advance")
             video.evaluate("v => v.pause()")
             until(lambda: page.request.get(url+"/api/media/1/progress").json()["position_ms"] >= 1000, "progress not saved")
-            page.get_by_role("button",name="Adaptive stream (360p / 720p)").click()
-            page.get_by_text("Adaptive HLS · 360p / 720p prepared",exact=False).wait_for(timeout=90000)
+            page.get_by_role("button",name="Adaptive stream (360p / 720p / 1080p)").click()
+            page.get_by_text("Adaptive HLS · 360p / 720p / 1080p prepared",exact=False).wait_for(timeout=90000)
             until(lambda: video.evaluate("v => v.readyState") >= 1, "adaptive video metadata did not load",30)
             video.evaluate("v => v.play()")
             until(lambda: video.evaluate("v => v.currentTime") > .4, "adaptive video did not advance",30)
             page.locator("#quality-label").wait_for()
-            assert page.locator("#quality option").count() == 3
-            page.locator("#quality").select_option(index=1)
+            assert page.locator("#quality option").count() == 4
+            assert sorted(page.locator("#quality option").all_text_contents()) == ["1080p","360p","720p","Auto"]
+            page.locator("#quality").select_option(label="1080p")
             page.get_by_role("button",name="Stop adaptive stream").click()
             page.get_by_role("button", name="Sign out").click()
             page.get_by_role("heading", name="Welcome back.").wait_for()
