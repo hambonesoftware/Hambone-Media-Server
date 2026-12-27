@@ -39,14 +39,14 @@ server explicitly to the installed binaries (not internet URLs):
 ```
 
 Direct play sends the original file with authenticated byte ranges. The
-dashboard offers **Convert for browser (720p)** (fragmented MP4), or
-**Adaptive stream (360p / 720p)**, which prepares two aligned H.264 HLS VOD
-renditions. Playback starts when both renditions finish and validate, not
+dashboard offers **Convert for browser (720p or 1080p)** (fragmented MP4), or
+**Adaptive stream (360p / 720p / 1080p)**, which prepares three aligned H.264 HLS VOD
+renditions. Playback starts when all three renditions finish and validate, not
 immediately. Native HLS or the bundled hls.js player selects quality;
 automatic network-driven switching still requires client testing.
 Prepared HLS uses the software encoder, permits seeks within the generated
 window, and expires after 15 minutes idle. Generation is capped at two jobs,
-2 hours of media and a 1-hour preparation deadline; 4 GiB per job is a
+2 hours of media and a 1-hour preparation deadline; 9 GiB per job is a
 polled soft quota. Cancel from the player when leaving a stream.
 Progressive fragmented MP4 supports a saved start offset but not continuous
 byte-range seeking. Both modes share a two-process encoder limit.
@@ -118,7 +118,7 @@ certificate warning bypass or expose the server through a public proxy.
 
 See [API v1](docs/API.md), [feature/acceptance roadmap](docs/PRODUCT-PLAN.md)
 and [test evidence](docs/TESTING.md). The project is still an independently
-built media engine, not complete Plex/Emby parity. Prepared 360p/720p HLS, optional GPU encoding, local captions and artwork,
+built media engine, not complete Plex/Emby parity. Prepared 360p/720p/1080p HLS, optional GPU encoding, local captions and artwork,
 and per-device session revocation have been added. Instant adaptive segment
 generation, bitmap subtitles, audio-track selection, HDR tone
 mapping, licensed external metadata/cast providers, synchronized playback/
@@ -130,3 +130,5 @@ Media files, private databases, paths, passwords, tokens, certs and logs must
 never be committed to this public repository. Keep media roots trusted and
 read-only to the server OS account; avoid concurrent untrusted filesystem
 changes. The archived wrapper prototype is not part of the current Rust engine.
+
+1080p conversion preserves smaller source dimensions and limits output to 30 fps; direct playback keeps the original source. The prepared HLS ladder uses padded 16:9 canvases (including upscaling), CPU H.264 at 360p/720p/1080p, 1080p Main level 4.0 at 4.5 Mbps target / 5 Mbps cap. All variants must finish before playback. Cache ceiling is 9 GiB/job (18 GiB across two jobs, soft monitored limit); progressive output is capped at 5 GiB/stream. GPU 1080p performance depends on the encoder and hardware.
