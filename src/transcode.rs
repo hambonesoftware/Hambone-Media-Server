@@ -202,6 +202,7 @@ pub(crate) async fn capabilities(
 pub(crate) struct Options {
     start_ms: Option<u64>,
     height: Option<u16>,
+    audio_stream: Option<u32>,
 }
 pub(crate) fn demuxer(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -222,13 +223,14 @@ fn offset_seconds(ms: u64) -> String {
 }
 #[cfg(test)]
 fn arguments(path: &Path, start_ms: u64, encoder: Encoder) -> ApiResult<Vec<OsString>> {
-    arguments_for_height(path, start_ms, encoder, 720)
+    arguments_for_height(path, start_ms, encoder, 720, None)
 }
 fn arguments_for_height(
     path: &Path,
     start_ms: u64,
     encoder: Encoder,
     height: u16,
+    audio_stream: Option<u32>,
 ) -> ApiResult<Vec<OsString>> {
     let (width, maxrate, bufsize) = match height {
         720 => (1280, "2500k", "5000k"),
@@ -280,12 +282,10 @@ fn arguments_for_height(
         OsString::from("-i"),
         path.as_os_str().to_owned(),
     ]);
+    args.extend(["-map", "0:V:0?", "-map"].into_iter().map(OsString::from));
+    args.push(super::probe::audio_map(audio_stream));
     args.extend(
         [
-            "-map",
-            "0:V:0?",
-            "-map",
-            "0:a:0?",
             "-sn",
             "-dn",
             "-map_metadata",
@@ -382,7 +382,9 @@ pub(crate) async fn stream(
         start_ms,
         state.transcoder.encoder,
         options.height.unwrap_or(720),
+        options.audio_stream,
     )?;
+    super::probe::validate_audio_stream(&state.probe, &path, options.audio_stream).await?;
     // HEAD does not reserve or launch an encoder.
     if method == Method::HEAD {
         return reply(Body::empty());
@@ -540,8 +542,8 @@ mod tests {
 
     #[test]
     fn fullhd_options_are_bounded() {
-        assert!(arguments_for_height(Path::new("movie.mp4"), 0, Encoder::Cpu, 2160).is_err());
-        let args = arguments_for_height(Path::new("movie.mp4"), 0, Encoder::Cpu, 1080).unwrap();
+        assert!(arguments_for_height(Path::new("movie.mp4"), 0, Encoder::Cpu, 2160, None).is_err());
+        let args = arguments_for_height(Path::new("movie.mp4"), 0, Encoder::Cpu, 1080, None).unwrap();
         assert!(args.windows(2).any(|p| p[0] == "-level:v" && p[1] == "4.0"));
         assert!(args.windows(2).any(|p| p[0] == "-fpsmax" && p[1] == "30"));
         assert!(args
