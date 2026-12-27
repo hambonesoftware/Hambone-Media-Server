@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     extract::{Path as AxPath, State},
     http::{header, HeaderMap, Method, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use tempfile::TempDir;
 use tokio::{
     process::{Child, Command},
     sync::{watch, OwnedSemaphorePermit, Semaphore},
-    time::{timeout_at, Instant},
+    time::Instant,
 };
 use tokio_stream::StreamExt;
 use tokio_util::io::ReaderStream;
@@ -64,7 +64,7 @@ impl HlsManager {
                 jobs.remove(&job.id);
             }
         }
-        let _=job.cancel.send(true);
+        job.cancel.send_replace(true);
     }
 }
 fn missing()->ApiError {ApiError::new(StatusCode::NOT_FOUND,"HLS job or asset not found")}
@@ -190,9 +190,14 @@ pub(crate) async fn cancel(State(state):State<AppState>,AxPath(id):AxPath<String
     Ok(StatusCode::NO_CONTENT)
 }
 async fn expire(manager:HlsManager,job:Arc<Job>){
+    let mut cancel=job.cancel.subscribe();
     loop {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        if *job.cancel.borrow(){return}
+        if *cancel.borrow(){return}
+        tokio::select!{
+            _=tokio::time::sleep(Duration::from_secs(10))=>{},
+            _=cancel.changed()=>return,
+        }
+        if *cancel.borrow(){return}
         let state=match job.progress.lock(){Ok(s)=>s,Err(_)=>{manager.remove(&job);return}};
         let expired=match &state.phase{
             Phase::Ready(_)=>state.last_access.elapsed()>=READY_TTL,
@@ -372,7 +377,7 @@ fn manifest(root:&Path)->ApiResult<Manifest>{
     // Both outputs use identical 30-fps timing and forced four-second closed-GOP keyframes.
     // Reject unaligned variants instead of claiming adaptive switching on mismatched playlists.
     if low.durations.len()!=high.durations.len()||low.durations.iter().zip(&high.durations).any(|(a,b)|(a-b).abs()>0.1){return Err(failed())}
-    let master=format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=640x360,FRAME-RATE=30.000\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=1280x720,FRAME-RATE=30.000\nhigh/index.m3u8\n",low.bandwidth,high.bandwidth);
+    let master=format!("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=640x360,FRAME-RATE=30.000\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=1280x720,FRAME-RATE=30.000\nhigh/index.m3u8\n",low.bandwidth,high.bandwidth);
     Ok(Manifest{master,low,high})
 }
 async fn prepare(job:&Arc<Job>,mut cancel:watch::Receiver<bool>,executable:&Path,input:&Path)->ApiResult<Manifest>{
@@ -399,7 +404,7 @@ async fn generate(job:Arc<Job>,cancel:watch::Receiver<bool>,executable:Arc<PathB
     if let Ok(mut st)=job.progress.lock(){
         st.phase=match result{Ok(m)=>Phase::Ready(m),Err(e)=>Phase::Failed(e.message)};
         st.last_access=Instant::now();
-    }
+    };
 }
 
 #[cfg(test)]
@@ -446,6 +451,8 @@ mod tests{
         assert!(!dir.exists());
         assert!(manager.slots.clone().try_acquire_owned().is_ok());
         manager.remove(&two);
+        // No watch receiver remains after encoding, but cancellation persists.
+        assert!(*two.cancel.borrow());
     }
     #[tokio::test]
     async fn real_hls_fixture_when_ffmpeg_configured(){
@@ -459,7 +466,7 @@ mod tests{
             .arg(&input).stdin(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).output().await.unwrap();
         assert!(generated.status.success(),"synthetic fixture failed: {}",String::from_utf8_lossy(&generated.stderr));
         let manager=HlsManager::new();let (job,rx)=make_job(&manager,1,1,0,manager.slots.clone().try_acquire_owned().unwrap()).unwrap();
-        let data=timeout_at(Instant::now()+Duration::from_secs(180),prepare(&job,rx,&exe,&input)).await.expect("fixture completed").unwrap();
+        let data=tokio::time::timeout_at(Instant::now()+Duration::from_secs(180),prepare(&job,rx,&exe,&input)).await.expect("fixture completed").unwrap();
         assert!(data.master.contains("low/index.m3u8")&&data.master.contains("high/index.m3u8"));
         assert!(data.low.segments.len()>=2);assert_eq!(data.low.segments.len(),data.high.segments.len());
         for p in PROFILES{
