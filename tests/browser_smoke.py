@@ -114,6 +114,12 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             dual_card=page.locator("article").filter(has=page.get_by_role("heading",name="Dual audio source",exact=True))
             dual_card.get_by_role("button",name="Play",exact=True).click()
             page.locator("#audio-stream-label").wait_for()
+            # Dual-track native playback regression: after subtitle discovery completes,
+            # this Chromium/VP8/Vorbis fixture should advance without a second load().
+            until(lambda: video.evaluate("v=>v.readyState")>=1,"dual-source metadata did not load")
+            video.evaluate("v=>v.play()")
+            until(lambda: video.evaluate("v=>v.currentTime")>.4,"dual-source direct video did not advance")
+            video.evaluate("v=>v.pause()")
             page.locator("#audio-stream").select_option(value="2")
             assert "Alternate audio" in page.locator("#audio-stream option:checked").inner_text()
             with page.expect_response(lambda r:r.url==url+f"/api/media/{dual_id}/hls" and r.request.method=="POST") as job_response:
@@ -124,7 +130,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.get_by_text("Adaptive HLS · 360p / 720p / 1080p prepared",exact=False).wait_for(timeout=90000)
             until(lambda: video.evaluate("v => v.readyState") >= 1, "adaptive video metadata did not load",30)
             video.evaluate("v => v.play()")
-            until(lambda: video.evaluate("v => v.currentTime") > .4, "adaptive video did not advance",30)
+            start=video.evaluate("v=>v.currentTime")
+            until(lambda: video.evaluate("v => v.currentTime") > start+.4, "adaptive video did not advance",30)
             assert len(subtitle_source_states)>=3 and all(src is None for src in subtitle_source_states),subtitle_source_states
             page.locator("#quality-label").wait_for()
             assert page.locator("#quality option").count() == 4
