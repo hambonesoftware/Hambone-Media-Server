@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             subtitle_source_states=[]
             def check_subtitle_source(route):
                 subtitle_source_states.append(page.locator("#video").get_attribute("src"))
+                time.sleep(.5)  # Deliberately hold subtitle discovery open.
+                subtitle_source_states.append(page.locator("#video").get_attribute("src"))
                 route.continue_()
             page.route("**/api/media/*/embedded-subtitles",check_subtitle_source)
             page.get_by_role("button", name="Play", exact=True).click()
@@ -132,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             video.evaluate("v => v.play()")
             start=video.evaluate("v=>v.currentTime")
             until(lambda: video.evaluate("v => v.currentTime") > start+.4, "adaptive video did not advance",30)
-            assert len(subtitle_source_states)>=3 and all(src is None for src in subtitle_source_states),subtitle_source_states
+            assert len(subtitle_source_states)>=6 and all(src is None for src in subtitle_source_states),subtitle_source_states
             page.locator("#quality-label").wait_for()
             assert page.locator("#quality option").count() == 4
             assert sorted(page.locator("#quality option").all_text_contents()) == ["1080p","360p","720p","Auto"]
