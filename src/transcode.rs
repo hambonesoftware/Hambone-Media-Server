@@ -34,16 +34,51 @@ const WALL_LIMIT: Duration = Duration::from_secs(MAX_DURATION + 600);
 const CHUNK: usize = 64 * 1024;
 const QUEUE_DEPTH: usize = 4;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Encoder {
+    #[default]
+    Cpu,
+    Nvenc,
+    Qsv,
+    Amf,
+}
+impl Encoder {
+    fn codec(self) -> &'static str {
+        match self {
+            Self::Cpu => "libx264",
+            Self::Nvenc => "h264_nvenc",
+            Self::Qsv => "h264_qsv",
+            Self::Amf => "h264_amf",
+        }
+    }
+    fn pixel_format(self) -> &'static str {
+        match self {
+            Self::Cpu => "yuv420p",
+            _ => "nv12",
+        }
+    }
+    fn settings(self) -> &'static [&'static str] {
+        match self {
+            Self::Cpu => &["-preset", "veryfast", "-crf", "23"],
+            Self::Nvenc => &["-preset", "p4", "-rc", "vbr", "-b:v", "1800k"],
+            Self::Qsv => &["-preset", "veryfast", "-b:v", "1800k"],
+            Self::Amf => &["-quality", "balanced", "-b:v", "1800k"],
+        }
+    }
+}
 #[derive(Clone)]
 pub(crate) struct Transcoder {
     executable: Option<Arc<PathBuf>>,
     gate: Arc<Semaphore>,
+    encoder: Encoder,
 }
 impl Transcoder {
     pub(crate) fn disabled() -> Self {
         Self {
             executable: None,
             gate: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            encoder: Encoder::Cpu,
         }
     }
     /// This path is supplied only by the local PC operator, never by an HTTP request.
@@ -62,9 +97,64 @@ impl Transcoder {
         Ok(Self {
             executable: Some(Arc::new(path)),
             gate: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            encoder: Encoder::Cpu,
         })
     }
-    fn executable(&self) -> ApiResult<Arc<PathBuf>> {
+    /// Validate the selected encoder with a tiny synthetic frame sequence at startup.
+    /// This tests actual GPU access, not just whether an FFmpeg build lists the codec.
+    pub(crate) async fn select_encoder(&mut self, encoder: Encoder) -> anyhow::Result<()> {
+        if encoder == Encoder::Cpu {
+            self.encoder = encoder;
+            return Ok(());
+        }
+        let path = self
+            .executable
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Hardware encoding requires --ffmpeg"))?;
+        let mut cmd = Command::new(path.as_os_str());
+        cmd.args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=128x128:r=5",
+            "-frames:v",
+            "3",
+            "-an",
+            "-c:v",
+            encoder.codec(),
+            "-pix_fmt",
+            encoder.pixel_format(),
+        ])
+        .args(encoder.settings())
+        .args(["-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("FFREPORT")
+        .kill_on_drop(true);
+        let mut child = cmd
+            .spawn()
+            .map_err(|_| anyhow::anyhow!("Could not launch configured FFmpeg"))?;
+        let good =
+            matches!(timeout(Duration::from_secs(15),child.wait()).await,Ok(Ok(s)) if s.success());
+        if !good {
+            abort_child(&mut child).await;
+            anyhow::bail!("Selected GPU encoder did not pass its local test. Check GPU/build/driver, or use --encoder cpu")
+        }
+        self.encoder = encoder;
+        Ok(())
+    }
+    pub(crate) fn acquire_permit(&self) -> ApiResult<OwnedSemaphorePermit> {
+        self.gate
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::busy())
+    }
+    pub(crate) fn executable(&self) -> ApiResult<Arc<PathBuf>> {
         self.executable.clone().ok_or_else(|| {
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -83,6 +173,8 @@ pub(crate) struct Capabilities {
     max_duration_seconds: u64,
     max_start_ms: u64,
     seekable: bool,
+    encoder: Encoder,
+    video_codec: &'static str,
 }
 pub(crate) async fn capabilities(
     State(state): State<AppState>,
@@ -92,7 +184,9 @@ pub(crate) async fn capabilities(
     Ok(Json(Capabilities {
         configured: state.transcoder.executable.is_some(),
         profile: "h264-aac-fragmented-mp4-720p",
-        requires_ffmpeg_encoders: "libx264 and aac",
+        requires_ffmpeg_encoders: "selected H.264 encoder and AAC",
+        encoder: state.transcoder.encoder,
+        video_codec: state.transcoder.encoder.codec(),
         concurrent_limit: MAX_CONCURRENT,
         max_duration_seconds: MAX_DURATION,
         max_start_ms: MAX_START_MS,
@@ -121,7 +215,7 @@ pub(crate) fn demuxer(path: &Path) -> Option<&'static str> {
 fn offset_seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
-fn arguments(path: &Path, start_ms: u64) -> ApiResult<Vec<OsString>> {
+fn arguments(path: &Path, start_ms: u64, encoder: Encoder) -> ApiResult<Vec<OsString>> {
     if start_ms > MAX_START_MS {
         return Err(ApiError::bad("start_ms exceeds 24 hours"));
     }
@@ -182,13 +276,15 @@ fn arguments(path: &Path, start_ms: u64) -> ApiResult<Vec<OsString>> {
             "-threads",
             "2",
             "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
+            encoder.codec(),
             "-pix_fmt",
-            "yuv420p",
-            "-crf",
-            "23",
+            encoder.pixel_format(),
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    args.extend(encoder.settings().iter().map(OsString::from));
+    args.extend([
             "-maxrate",
             "2500k",
             "-bufsize",
@@ -240,7 +336,7 @@ pub(crate) async fn stream(
     let path = authorized_media_path(&state, user.id, id).await?;
     let start_ms = options.start_ms.unwrap_or(0);
     let executable = state.transcoder.executable()?;
-    let args = arguments(&path, start_ms)?;
+    let args = arguments(&path, start_ms, state.transcoder.encoder)?;
     // HEAD does not reserve or launch an encoder.
     if method == Method::HEAD {
         return reply(Body::empty());
@@ -257,11 +353,7 @@ fn start_encoder(
     executable: &Path,
     args: Vec<OsString>,
 ) -> ApiResult<(mpsc::Receiver<Packet>, Ready)> {
-    let permit = transcoder
-        .gate
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::busy())?;
+    let permit = transcoder.acquire_permit()?;
     let mut child = Command::new(executable)
         .args(args)
         .env_remove("FFREPORT")
@@ -374,10 +466,10 @@ mod tests {
     #[test]
     fn only_allowlisted_inputs_and_bounded_offsets() {
         assert_eq!(offset_seconds(12345), "12.345");
-        assert!(arguments(Path::new("path/stream.m3u8"), 0).is_err());
-        assert!(arguments(Path::new("movie.mp4"), MAX_START_MS + 1).is_err());
+        assert!(arguments(Path::new("path/stream.m3u8"), 0, Encoder::Cpu).is_err());
+        assert!(arguments(Path::new("movie.mp4"), MAX_START_MS + 1, Encoder::Cpu).is_err());
         let path = Path::new("some path/movie.mp4");
-        let args = arguments(path, 0).unwrap();
+        let args = arguments(path, 0, Encoder::Cpu).unwrap();
         let args: Vec<String> = args
             .iter()
             .map(|s| s.to_string_lossy().into_owned())
@@ -400,6 +492,22 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn hardware_encoder_options_are_fixed() {
+        for encoder in [Encoder::Cpu, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf] {
+            let args = arguments(Path::new("movie.mp4"), 0, encoder).unwrap();
+            let codec = args.windows(2).find(|x| x[0] == "-c:v").unwrap();
+            assert_eq!(codec[1], encoder.codec());
+            assert_eq!(
+                args.windows(2).any(|x| x[0] == "-crf"),
+                encoder == Encoder::Cpu
+            );
+            assert_eq!(
+                args.windows(2).find(|x| x[0] == "-pix_fmt").unwrap()[1],
+                encoder.pixel_format()
+            );
+        }
+    }
     #[tokio::test]
     async fn real_ffmpeg_playback_when_explicitly_configured() {
         // Optional integration test; unset means no encoder claim. Set HAMBONE_TEST_FFMPEG=/absolute/path/ffmpeg.
@@ -445,8 +553,12 @@ mod tests {
             "fixture generation failed: {}",
             String::from_utf8_lossy(&status.stderr)
         );
-        let (mut receiver, ready) =
-            start_encoder(&trans, &executable, arguments(&input, 0).unwrap()).unwrap();
+        let (mut receiver, ready) = start_encoder(
+            &trans,
+            &executable,
+            arguments(&input, 0, Encoder::Cpu).unwrap(),
+        )
+        .unwrap();
         ready.await.unwrap().unwrap();
         let output = timeout(Duration::from_secs(30), async {
             let mut data = Vec::new();
@@ -464,8 +576,12 @@ mod tests {
             assert!(output.windows(4).any(|w| w == box_name), "missing MP4 box");
         }
         // A detached client closes the channel, triggers child cleanup, and returns the process slot.
-        let (receiver, ready) =
-            start_encoder(&trans, &executable, arguments(&input, 0).unwrap()).unwrap();
+        let (receiver, ready) = start_encoder(
+            &trans,
+            &executable,
+            arguments(&input, 0, Encoder::Cpu).unwrap(),
+        )
+        .unwrap();
         ready.await.unwrap().unwrap();
         drop(receiver);
         let permit = timeout(

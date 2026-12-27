@@ -39,17 +39,20 @@ subscription required for local media and accounts.
 
 ## Feature matrix
 
-Current 0.2 baseline: the Rust service now includes local account management,
+Current 0.3 baseline: the Rust service now includes local account management,
 per-library family grants, multiple roots, local JSON metadata and manual edits,
 search/favorites/resume/recent views, private ordered collections, photo
 display, FFprobe technical data, bounded fixed-profile H.264/AAC conversion,
 private HTTPS with login limiting, SQLite backup/restore, and a Windows launcher
 script. Linux unit and actual HTTP/HTTPS transcoding smoke tests passed.
 The table below defines broader product acceptance, not a claim of parity.
-iOS PWA is explicitly deferred. Remaining work includes adaptive HLS, track/
-subtitle selection, hardware codec profiles, ratings, external artwork/
-metadata providers, automated library monitoring, full Windows lifecycle,
-live TV/DVR, casting/sync and real device acceptance.
+0.3 adds prepared multi-quality HLS VOD, optional tested-at-startup hardware
+encoder profiles (physical GPU acceptance pending), local and embedded text subtitle tracks,
+local artwork, NFO fallback, periodic scan monitoring, and per-device session
+revocation. TV/DVR and iOS PWA are explicitly excluded. Remaining
+enhancements include just-in-time HLS and further profiles, bitmap subtitle/audio track selection, HDR tone mapping, ratings, optional licensed
+external metadata/cast providers, full Windows service/tray lifecycle,
+casting/sync and real device acceptance.
 
 | Domain | Required planned capability | Acceptance evidence |
 |---|---|---|
@@ -63,12 +66,12 @@ live TV/DVR, casting/sync and real device acceptance.
 | Transcode | FFmpeg HLS/adaptive quality, remux/conversion, audio/subtitle selection, chapters, HDR tone mapping, hardware accelerators | CPU/GPU fixture playback, cancellation, cleanup, per-client cap |
 | Family profiles | Restricted libraries, age/rating/pin restrictions, admin/family roles | Child cannot access forbidden item/API/stream |
 | Music & photos | Artists/albums/tracks, queues/shuffle/repeat, artwork, slideshow | Real browser/iPhone playback and image navigation |
-| Live TV/DVR | Legitimate tuners, authorized playlists, guide, timeshift, record schedule/limits | Real tuner or lawful fixture playback and recording |
+| Live TV/DVR | Excluded at owner request | Not in current scope |
 | Offline | User-approved downloads, offline index, storage quota and removal | Test Safari storage and OS background limitations |
 | Device/session | Multiple clients, active playback, remote controls, optional synchronized playback/casting | Multi-device test and explicit browser capabilities |
 | Admin | Library/user editing, activity, transcode jobs, resource health, diagnostics, backups and restore, notifications | Restore fixture DB, admin authorization and private log controls |
 | Remote | Optional VPN or domain/HTTPS setup, no default external exposure | Authenticated encrypted connection without cloud account |
-| PWA | Responsive iPhone/iPad design, home/search/browse/detail, player, local login, profile selection, settings, accessibility | Physical iOS Safari/Add to Home Screen tests |
+| PWA | Deferred at owner request | Not in current scope |
 | Maintenance | Windows/Linux builds, automated unit/integration tests, dependency lock/audit, release artifacts | CI plus physical Windows+iPhone acceptance |
 
 Commercial licensed streaming catalogs, DRM circumvention and provider-paid content
@@ -85,6 +88,6 @@ rather than promised.
 3. FFmpeg probing and playback policy engine/HLS; metadata, watch state, search.
 4. Separate iOS PWA repo (deferred explicitly); same-origin HTTPS and local auth; playback acceptance.
 5. Family permissions, playlists/collections, audio/photos, offline,
-   live TV/DVR, casting, monitoring, backup and optional encrypted remote access.
+   casting, monitoring, backup and optional encrypted remote access (TV/DVR excluded).
 6. Feature-by-feature parity validation. Only claim completed capabilities with
    actual test evidence.

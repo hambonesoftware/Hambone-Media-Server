@@ -149,13 +149,18 @@ pub async fn authorized_media_path(state: &AppState, uid: i64, id: i64) -> ApiRe
 }
 fn sidecar(root: &Path, rel: &str) -> Option<Metadata> {
     let path = root.join(rel);
-    let side = path.with_extension("json").canonicalize().ok()?;
+    let side = path.with_extension("json");
+    let meta = std::fs::symlink_metadata(&side).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 65536 {
+        return None;
+    }
+    let side = side.canonicalize().ok()?;
     if !side.starts_with(root) {
         return None;
     }
     let f = std::fs::File::open(side).ok()?;
     use std::io::Read;
-    if f.metadata().ok()?.len() > 65536 {
+    if !f.metadata().ok()?.is_file() || f.metadata().ok()?.len() > 65536 {
         return None;
     }
     let mut bytes = Vec::new();
@@ -166,12 +171,66 @@ fn sidecar(root: &Path, rel: &str) -> Option<Metadata> {
     let m: Metadata = serde_json::from_slice(&bytes).ok()?;
     m.valid().then_some(m)
 }
+#[derive(Clone, Default, Serialize)]
+pub struct ScanStatus {
+    pub running: bool,
+    pub last_started: Option<i64>,
+    pub last_finished: Option<i64>,
+    pub last_count: Option<usize>,
+    pub last_error: Option<&'static str>,
+}
 pub async fn scan_all(state: &AppState) -> ApiResult<usize> {
     let permit = state
         .scan_gate
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::busy())?;
+    let state = state.clone();
+    {
+        let mut status = state.scan_status.lock().map_err(|_| ApiError::internal())?;
+        status.running = true;
+        status.last_started = Some(now());
+        status.last_error = None;
+    }
+    // Scan continues consistently if an admin closes the browser mid-request.
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = scan_inner(&state).await;
+        if let Ok(mut status) = state.scan_status.lock() {
+            status.running = false;
+            status.last_finished = Some(now());
+            match &result {
+                Ok(count) => {
+                    status.last_count = Some(*count);
+                    status.last_error = None
+                }
+                Err(e) => status.last_error = Some(e.message),
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+}
+pub async fn scan_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<ScanStatus>> {
+    if !authenticated(&state, &headers).await?.admin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Administrator required",
+        ));
+    }
+    Ok(Json(
+        state
+            .scan_status
+            .lock()
+            .map_err(|_| ApiError::internal())?
+            .clone(),
+    ))
+}
+async fn scan_inner(state: &AppState) -> ApiResult<usize> {
     let roots = db(state, |c| {
         let mut q = c.prepare("SELECT id,root FROM libraries ORDER BY id")?;
         let roots = q
@@ -200,7 +259,8 @@ pub async fn scan_all(state: &AppState) -> ApiResult<usize> {
                         "Scan limit exceeded",
                     ));
                 }
-                let meta = sidecar(&root.path, &row.rel);
+                let meta = sidecar(&root.path, &row.rel)
+                    .or_else(|| crate::nfo::read(&root.path, &row.rel).filter(Metadata::valid));
                 entries.push((root.id, row, meta));
             }
         }
@@ -210,7 +270,6 @@ pub async fn scan_all(state: &AppState) -> ApiResult<usize> {
     .map_err(|_| ApiError::internal())??;
     let count = entries.len();
     db(state,move|c|{
-        let _permit=permit;
         let tx=c.transaction()?;
         for root in roots{tx.execute("UPDATE media SET present=0 WHERE library_id=?1",[root.id])?;}
         for (lid,row,meta) in entries{

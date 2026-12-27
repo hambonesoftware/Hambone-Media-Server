@@ -1,5 +1,6 @@
 """Actual binary + socket, synthetic video only. Requires FFmpeg, FFprobe, pexpect."""
 import http.cookiejar
+import base64
 import json
 import os
 import pathlib
@@ -21,6 +22,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
     source=media/"Fixture.webm"
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24",
                     "-t","3","-c:v","libvpx","-pix_fmt","yuv420p",str(source)],check=True)
+    (media/"Fixture.en.srt").write_text("1\n00:00:00,100 --> 00:00:02,000\nSynthetic caption\n")
+    (media/"Fixture-poster.png").write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2RgAAAAASUVORK5CYII="))
     secret=secrets.token_urlsafe(20)
     child=pexpect.spawn(str(binary),["--data-dir",str(data),"create-user","--username","smoke_admin","--admin"],encoding="utf-8",timeout=30)
     child.expect("Local password");child.sendline(secret);child.expect("Confirm password");child.sendline(secret)
@@ -75,12 +78,50 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         assert json.loads(request("/api/media?view=favorites")[2])["total"]==1
         assert request("/api/collections","POST",{"name":"Smoke playlist","media_ids":[item["id"]]})[0]==204
         assert json.loads(request("/api/collections")[2])[0]["media_ids"]==[item["id"]]
+        tracks=json.loads(request(f"/api/media/{item['id']}/subtitles")[2]);assert len(tracks)==1
+        code,_,captions=request(tracks[0]["url"]);assert code==200 and b"WEBVTT" in captions and b"Synthetic caption" in captions
+        assert request(f"/api/media/{item['id']}/artwork")[0]==200
+        status,_,body=request(f"/api/media/{item['id']}/hls","POST",{"start_ms":0});assert status==202
+        job=json.loads(body)["job_id"];job_path=f"/api/hls/{job}"
+        for _ in range(100):
+            info=json.loads(request(job_path)[2])
+            if info["state"]=="ready":break
+            if info["state"]=="failed":raise RuntimeError(info)
+            time.sleep(.2)
+        else:raise RuntimeError("HLS did not prepare")
+        master=request(info["master_url"])[2];assert b"low/index.m3u8" in master and b"high/index.m3u8" in master
+        for profile in ("low","high"):
+            code,_,playlist=request(job_path+f"/{profile}/index.m3u8");assert code==200 and b"#EXT-X-ENDLIST" in playlist
+            code,_,segment=request(job_path+f"/{profile}/seg_00000.ts");assert code==200 and segment[0]==0x47
+            ts=root/f"{profile}.ts";ts.write_bytes(segment)
+            actual=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name,height","-of","json",str(ts)],check=True,capture_output=True,text=True)
+            info2=json.loads(actual.stdout)["streams"][0];assert info2["codec_name"]=="h264" and info2["height"]==(360 if profile=="low" else 720)
+        assert request(job_path+"/low/seg_99999.ts")[0]==404
+        # Another valid local account must not read the owning account's cached segments.
+        viewer_secret=secrets.token_urlsafe(20)
+        assert request("/api/admin/users","POST",{"username":"smoke_viewer","password":viewer_secret,"admin":False})[0]==201
+        viewer=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        req=urllib.request.Request(url+"/api/auth/login",data=json.dumps({"username":"smoke_viewer","password":viewer_secret}).encode(),headers={"Origin":url,"Content-Type":"application/json"},method="POST")
+        with viewer.open(req,timeout=10) as response:assert response.status==200
+        try:viewer.open(url+job_path+"/low/seg_00000.ts",timeout=5);raise RuntimeError("cross-account HLS succeeded")
+        except urllib.error.HTTPError as e:assert e.code==404
+        anonymous=urllib.request.build_opener()
+        try:anonymous.open(url+job_path+"/master.m3u8",timeout=5);raise RuntimeError("unauthenticated HLS succeeded")
+        except urllib.error.HTTPError as e:assert e.code==401
+        assert request(job_path,"DELETE")[0]==204
+        assert request(job_path+"/master.m3u8")[0]==404
+        embedded=media/"Embedded.mkv"
+        subprocess.run(["ffmpeg","-v","error","-i",str(source),"-i",str(media/"Fixture.en.srt"),"-map","0:v:0","-map","1:s:0","-c:v","copy","-c:s","srt",str(embedded)],check=True)
+        assert json.loads(request("/api/admin/scan","POST")[2])["media_count"]==2
+        embedded_id=json.loads(request("/api/media?q=Embedded")[2])["items"][0]["id"]
+        tracks=json.loads(request(f"/api/media/{embedded_id}/embedded-subtitles")[2]);assert len(tracks)==1
+        code,_,subtitle=request(tracks[0]["url"]+"?start_ms=500");assert code==200 and b"Synthetic caption" in subtitle and b"00:00:00.000 --> 00:00:01.500" in subtitle,subtitle
         progress=f"/api/media/{item['id']}/progress"
         assert request(progress,"PUT",{"position_ms":1200,"duration_ms":3000,"completed":False})[0]==200
         assert json.loads(request(progress)[2])["position_ms"]==1200
         assert request("/api/auth/logout","POST")[0]==204
         assert request(path)[0]==401
-        print("PASS: real Rust binary/HTTP login, cookie auth, origin guard, scan, streamed byte range, complete VP8 and FFmpeg H.264 conversion, FFprobe inspection, favorites, playlists, resume progress, logout")
+        print("PASS: real Rust binary/HTTP login, cookie auth, origin guard, scan, streamed byte range, complete VP8/MP4, two real HLS variants, subtitle/artwork, FFprobe, favorites/playlists, progress, logout")
     finally:
         server.terminate()
         try:server.wait(timeout=10)

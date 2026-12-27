@@ -5,6 +5,7 @@ Run after cargo build --locked, with optional HAMBONE_BIN and CHROMIUM_BIN.
 import os
 import pathlib
 import secrets
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     server = subprocess.Popen([str(binary), "--data-dir", str(data), "serve",
-                               "--media-root", str(media), "--port", str(port)],
+                               "--media-root", str(media), "--port", str(port), "--ffmpeg",shutil.which("ffmpeg")],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(80):
@@ -74,21 +75,36 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.locator("#view").select_option("favorites")
             page.get_by_role("heading", name="Synthetic sample").wait_for()
             page.get_by_role("button", name="Play", exact=True).click()
-            page.wait_for_function("document.querySelector('video').readyState >= 2")
-            page.evaluate("document.querySelector('video').play()")
-            page.wait_for_function("document.querySelector('video').currentTime > 0.4")
-            page.evaluate("document.querySelector('video').currentTime=2.0")
-            page.wait_for_function("document.querySelector('video').currentTime >= 2.0")
-            page.evaluate("document.querySelector('video').pause()")
-            page.wait_for_function("""async () => {
-              const v = await fetch('/api/media/1/progress');
-              return (await v.json()).position_ms >= 1000;
-            }""")
+            # Poll from the test process, not page.wait_for_function's eval
+            # (the server deliberately prohibits unsafe-eval in CSP).
+            video = page.locator("#video")
+            def until(predicate, label, seconds=15):
+                deadline=time.monotonic()+seconds
+                while time.monotonic()<deadline:
+                    if predicate(): return
+                    time.sleep(.1)
+                raise AssertionError(label)
+            until(lambda: video.evaluate("v => v.readyState") >= 1, "video metadata did not load")
+            video.evaluate("v => v.play()")
+            until(lambda: video.evaluate("v => v.currentTime") > .4, "video did not advance")
+            video.evaluate("v => {v.currentTime=2.0}")
+            until(lambda: video.evaluate("v => v.currentTime") >= 2, "seek did not advance")
+            video.evaluate("v => v.pause()")
+            until(lambda: page.request.get(url+"/api/media/1/progress").json()["position_ms"] >= 1000, "progress not saved")
+            page.get_by_role("button",name="Adaptive stream (360p / 720p)").click()
+            page.get_by_text("Adaptive HLS · 360p / 720p prepared",exact=False).wait_for(timeout=90000)
+            until(lambda: video.evaluate("v => v.readyState") >= 1, "adaptive video metadata did not load",30)
+            video.evaluate("v => v.play()")
+            until(lambda: video.evaluate("v => v.currentTime") > .4, "adaptive video did not advance",30)
+            page.locator("#quality-label").wait_for()
+            assert page.locator("#quality option").count() == 3
+            page.locator("#quality").select_option(index=1)
+            page.get_by_role("button",name="Stop adaptive stream").click()
             page.get_by_role("button", name="Sign out").click()
             page.get_by_role("heading", name="Welcome back.").wait_for()
-            assert page.evaluate("fetch('/api/media').then(r=>r.status)") == 401
+            assert page.request.get(url+"/api/media").status == 401
             browser.close()
-        print("PASS: actual loopback HTTP server, local login, scan, browser playback, seek, progress and logout")
+        print("PASS: actual loopback HTTP server, local login, scan, browser playback, seek, progress, adaptive playback/quality options, logout")
     finally:
         server.terminate()
         try:

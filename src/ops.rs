@@ -119,7 +119,7 @@ mod tests {
         let mut c = open_database(&t.path().join("db")).unwrap();
         create_user(&mut c, "admin", "admin-password-123", true).unwrap();
         c.execute(
-            "INSERT INTO sessions VALUES(?1,1,?2)",
+            "INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?1,1,?2)",
             params![vec![1u8; 32], now() + 100],
         )
         .unwrap();

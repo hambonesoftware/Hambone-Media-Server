@@ -1,8 +1,12 @@
 mod catalog;
+mod embedded;
+mod hls;
 mod management;
+mod nfo;
 mod ops;
 mod probe;
 mod security;
+mod sidecars;
 mod transcode;
 use anyhow::{anyhow, bail, Context};
 use argon2::{
@@ -103,8 +107,13 @@ enum Command {
         hosts: Vec<String>,
         #[arg(long)]
         ffmpeg: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "cpu")]
+        encoder: transcode::Encoder,
         #[arg(long)]
         ffprobe: Option<PathBuf>,
+        /// Optional periodic scan interval (minutes); 0 disables automatic scans.
+        #[arg(long, default_value_t = 0)]
+        scan_interval_minutes: u64,
     },
 }
 
@@ -114,8 +123,10 @@ struct AppState {
     dummy_hash: Arc<String>,
     hash_gate: Arc<Semaphore>,
     scan_gate: Arc<Semaphore>,
+    scan_status: Arc<Mutex<catalog::ScanStatus>>,
     transcoder: transcode::Transcoder,
     probe: probe::Probe,
+    hls: hls::HlsManager,
 }
 
 #[derive(Debug)]
@@ -264,6 +275,7 @@ fn open_database(path: &Path) -> anyhow::Result<Connection> {
         CREATE TABLE IF NOT EXISTS progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, position_ms INTEGER NOT NULL CHECK(position_ms>=0), duration_ms INTEGER, completed INTEGER NOT NULL CHECK(completed IN(0,1)), PRIMARY KEY(user_id,media_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
     catalog::migrate(&conn)?;
+    management::migrate_sessions(&conn)?;
     Ok(conn)
 }
 fn create_user(
@@ -326,11 +338,14 @@ where
 async fn authenticated(state: &AppState, headers: &HeaderMap) -> ApiResult<User> {
     let hash = token_hash(bearer(headers)?);
     db(state,move|c|{
-        c.query_row("SELECT u.id,u.username,u.admin FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=?1 AND s.expires_at>?2",params![hash,now()],|r| Ok(User{id:r.get(0)?,username:r.get(1)?,admin:r.get(2)?})).optional()?.ok_or_else(ApiError::unauthorized)
+        let u=c.query_row("SELECT u.id,u.username,u.admin FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=?1 AND s.expires_at>?2",params![hash,now()],|r| Ok(User{id:r.get(0)?,username:r.get(1)?,admin:r.get(2)?})).optional()?.ok_or_else(ApiError::unauthorized)?;
+        c.execute("UPDATE sessions SET last_seen=?2 WHERE token_hash=?1 AND last_seen<?2-60",params![hash,now()])?;
+        Ok(u)
     }).await
 }
 async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(input): Json<LoginInput>,
 ) -> ApiResult<Response> {
     let password = Zeroizing::new(input.password);
@@ -376,11 +391,19 @@ async fn login(
     let hash = token_hash(&token);
     let expires_at = now() + SESSION_SECONDS;
     let uid = user.id;
+    let device: String = headers
+        .get(header::USER_AGENT)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("Unknown client")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
     db(&state, move |c| {
         c.execute("DELETE FROM sessions WHERE expires_at<=?1", [now()])?;
         if c.execute(
-            "INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?1,id,?3 FROM users WHERE id=?2 AND password_hash=?4",
-            params![hash, uid, expires_at, verified_hash],
+            "INSERT INTO sessions(token_hash,user_id,expires_at,session_id,created_at,last_seen,device) SELECT ?1,id,?3,lower(hex(randomblob(16))),?5,?5,?6 FROM users WHERE id=?2 AND password_hash=?4",
+            params![hash, uid, expires_at, verified_hash,now(),device],
         )?!=1 {return Err(ApiError::unauthorized());}
         Ok(())
     })
@@ -465,6 +488,21 @@ fn collect_media(root: &Path) -> ApiResult<Vec<ScanEntry>> {
         let item = item.map_err(|_| ApiError::internal())?;
         if !item.file_type().is_file() || media_mime(item.path()).is_none() {
             continue;
+        }
+        // Conventional named poster art is presented beside media, not as a duplicate photo.
+        if media_mime(item.path()).is_some_and(|m| m.starts_with("image/")) {
+            let stem = item
+                .path()
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if stem.ends_with("-poster")
+                || stem.ends_with(".poster")
+                || matches!(stem.as_str(), "poster" | "cover" | "folder")
+            {
+                continue;
+            }
         }
         let canonical = item
             .path()
@@ -653,6 +691,12 @@ async fn admin_js() -> impl IntoResponse {
         include_str!("../web/app.js"),
     )
 }
+async fn hls_player_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../web/vendor/hls.light.min.js"),
+    )
+}
 async fn admin_css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
@@ -664,13 +708,24 @@ fn router(state: AppState) -> Router {
     router_with_security(state, security::Security::loopback())
 }
 fn router_with_security(state: AppState, policy: security::Security) -> Router {
-    Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css))
+    Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css)).route("/hls.js",get(hls_player_js))
         .route("/api/health",get(||async{Json(serde_json::json!({"name":"Hambone Media Server","version":env!("CARGO_PKG_VERSION"),"api":1}))}))
         .route("/api/auth/login",post(login)).route("/api/auth/me",get(me)).route("/api/auth/logout",post(logout))
-        .route("/api/admin/scan",post(scan)).route("/api/media",get(catalog::browse))
+        .route("/api/admin/scan",post(scan))
+        .route("/api/admin/scan/status",get(catalog::scan_status)).route("/api/media",get(catalog::browse))
         .route("/api/libraries",get(catalog::libraries))
         .route("/api/media/{id}",get(catalog::item))
         .route("/api/media/{id}/probe",get(probe::inspect))
+        .route("/api/media/{id}/subtitles",get(sidecars::subtitles))
+        .route("/api/media/{id}/embedded-subtitles",get(embedded::list))
+        .route("/api/media/{id}/embedded-subtitles/{index}",get(embedded::extract))
+        .route("/api/media/{id}/subtitles/{track_id}",get(sidecars::subtitle))
+        .route("/api/media/{id}/artwork",get(sidecars::artwork))
+        .route("/api/hls/capabilities",get(hls::capabilities))
+        .route("/api/media/{id}/hls",post(hls::start))
+        .route("/api/hls/{id}",get(hls::status).delete(hls::cancel))
+        .route("/api/hls/{id}/master.m3u8",get(hls::master).head(hls::master))
+        .route("/api/hls/{id}/{profile}/{file}",get(hls::asset).head(hls::asset))
         .route("/api/media/{id}/favorite",axum::routing::put(catalog::favorite))
         .route("/api/media/{id}/metadata",axum::routing::put(catalog::set_metadata))
         .route("/api/admin/users",get(management::accounts).post(management::add_account))
@@ -678,6 +733,8 @@ fn router_with_security(state: AppState, policy: security::Security) -> Router {
         .route("/api/admin/users/{id}/access",axum::routing::put(management::set_access))
         .route("/api/admin/users/{id}/revoke",post(management::revoke_sessions))
         .route("/api/auth/password",post(management::change_password))
+        .route("/api/auth/sessions",get(management::sessions))
+        .route("/api/auth/sessions/{id}",axum::routing::delete(management::revoke_device))
         .route("/api/collections",get(management::collections).post(management::save_collection))
         .route("/api/collections/{id}",axum::routing::delete(management::delete_collection))
         .route("/api/media/{id}/stream",get(stream).head(stream))
@@ -693,8 +750,10 @@ fn state(conn: Connection, root: PathBuf) -> anyhow::Result<AppState> {
         dummy_hash: Arc::new(hash_password("dummy-hash-only-no-user")?),
         hash_gate: Arc::new(Semaphore::new(2)),
         scan_gate: Arc::new(Semaphore::new(1)),
+        scan_status: Arc::new(Mutex::new(catalog::ScanStatus::default())),
         transcoder: transcode::Transcoder::disabled(),
         probe: probe::Probe::disabled(),
+        hls: hls::HlsManager::new(),
     })
 }
 #[tokio::main]
@@ -757,7 +816,9 @@ async fn main() -> anyhow::Result<()> {
             tls_key,
             hosts,
             ffmpeg,
+            encoder,
             ffprobe,
+            scan_interval_minutes,
         } => {
             let policy = security::Security::new(bind, port, tls_cert.is_some(), hosts)?;
             let root = media_root
@@ -777,11 +838,34 @@ async fn main() -> anyhow::Result<()> {
             if let Some(path) = ffmpeg {
                 server.transcoder = transcode::Transcoder::configured(path)?;
             }
+            server.transcoder.select_encoder(encoder).await?;
             if let Some(path) = ffprobe {
                 server.probe = probe::Probe::configured(path)?;
             }
+            if scan_interval_minutes > 1440 {
+                bail!("Scan interval must be 0-1440 minutes")
+            }
+            let periodic = if scan_interval_minutes > 0 {
+                let state = server.clone();
+                Some(tokio::spawn(async move {
+                    let mut clock = tokio::time::interval(std::time::Duration::from_secs(
+                        scan_interval_minutes * 60,
+                    ));
+                    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        clock.tick().await;
+                        let _ = catalog::scan_all(&state).await;
+                    }
+                }))
+            } else {
+                None
+            };
             let app = router_with_security(server, policy.clone());
-            security::serve(app, policy, tls_cert, tls_key).await?;
+            let result = security::serve(app, policy, tls_cert, tls_key).await;
+            if let Some(job) = periodic {
+                job.abort();
+            }
+            result?;
             Ok(())
         }
     }
@@ -982,6 +1066,55 @@ mod tests {
         let app = router(state(c, movies.canonicalize().unwrap()).unwrap());
         let admin = get_token(&app, "admin", "admin-password-123").await;
         let family = get_token(&app, "family", "family-password-123").await;
+        let (_, _, data) = call(
+            &app,
+            Method::GET,
+            "/api/auth/sessions",
+            Some(&family),
+            None,
+            None,
+        )
+        .await;
+        let sessions: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(sessions.as_array().unwrap().len(), 1);
+        assert_eq!(sessions[0]["current"], true);
+        let id = sessions[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(id.len(), 32);
+        assert_eq!(
+            call(
+                &app,
+                Method::DELETE,
+                &format!("/api/auth/sessions/{id}"),
+                Some(&admin),
+                None,
+                None
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let family2 = get_token(&app, "family", "family-password-123").await;
+        assert_eq!(
+            call(
+                &app,
+                Method::DELETE,
+                &format!("/api/auth/sessions/{id}"),
+                Some(&family2),
+                None,
+                None
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            call(&app, Method::GET, "/api/auth/me", Some(&family), None, None)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let family = family2;
+
         assert_eq!(
             call(
                 &app,

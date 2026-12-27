@@ -38,18 +38,20 @@ pub async fn inspect(
 ) -> ApiResult<Json<serde_json::Value>> {
     let u = authenticated(&state, &headers).await?;
     let path = authorized_media_path(&state, u.id, id).await?;
-    let exe =
-        state.probe.executable.as_ref().ok_or_else(|| {
-            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "FFprobe not configured")
-        })?;
-    let format = transcode::demuxer(&path).ok_or_else(|| {
+    Ok(Json(inspect_file(&state.probe, &path).await?))
+}
+pub(crate) async fn inspect_file(probe: &Probe, path: &Path) -> ApiResult<serde_json::Value> {
+    let exe = probe
+        .executable
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "FFprobe not configured"))?;
+    let format = transcode::demuxer(path).ok_or_else(|| {
         ApiError::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Unsupported inspection input",
         )
     })?;
-    let _permit = state
-        .probe
+    let _permit = probe
         .gate
         .clone()
         .try_acquire_owned()
@@ -74,8 +76,8 @@ pub async fn inspect(
                 .map(OsString::from),
         );
     }
-    args.extend(["-show_entries","format=duration,bit_rate,format_name:stream=index,codec_type,codec_name,width,height,channels,sample_rate:chapter=id,start_time,end_time","-of","json","-i"].into_iter().map(OsString::from));
-    args.push(path.into_os_string());
+    args.extend(["-show_entries","format=duration,bit_rate,format_name:stream=index,codec_type,codec_name,width,height,channels,sample_rate:stream_tags=language,title:chapter=id,start_time,end_time","-of","json","-i"].into_iter().map(OsString::from));
+    args.push(path.as_os_str().to_owned());
     let mut child = tokio::process::Command::new(exe.as_ref())
         .args(args)
         .env_remove("FFREPORT")
@@ -110,5 +112,5 @@ pub async fn inspect(
         ));
     }
     let info = serde_json::from_slice(&out).map_err(|_| ApiError::internal())?;
-    Ok(Json(info))
+    Ok(info)
 }

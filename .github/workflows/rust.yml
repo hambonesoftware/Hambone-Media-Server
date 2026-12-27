@@ -35,6 +35,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist
           Copy-Item target/release/hambone-media-server.exe,windows/Start-Hambone.ps1,windows/Start-Hambone.cmd,README.md -Destination dist
+          New-Item -ItemType Directory -Path dist/licenses
+          Copy-Item web/vendor/hls.js-LICENSE,web/vendor/Apache-2.0.txt,web/vendor/README.md -Destination dist/licenses
       - name: Package Windows executable
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4

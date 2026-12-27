@@ -39,12 +39,25 @@ server explicitly to the installed binaries (not internet URLs):
 ```
 
 Direct play sends the original file with authenticated byte ranges. The
-dashboard offers **Convert for browser (720p)** for formats that aren't
-directly supported. Conversion is a fixed CPU H.264/AAC fragmented MP4
-stream, not yet adaptive HLS. Start at a saved offset; continuous seeking in
-converted streams is not promised. Two concurrent conversions, bounded
-memory and time, and cancellation on connection close. Browser playback
-compatibility depends on the browser and encoder.
+dashboard offers **Convert for browser (720p)** (fragmented MP4), or
+**Adaptive stream (360p / 720p)**, which prepares two aligned H.264 HLS VOD
+renditions. Playback starts when both renditions finish and validate, not
+immediately. Native HLS or the bundled hls.js player selects quality;
+automatic network-driven switching still requires client testing.
+Prepared HLS uses the software encoder, permits seeks within the generated
+window, and expires after 15 minutes idle. Generation is capped at two jobs,
+2 hours of media and a 1-hour preparation deadline; 4 GiB per job is a
+polled soft quota. Cancel from the player when leaving a stream.
+Progressive fragmented MP4 supports a saved start offset but not continuous
+byte-range seeking. Both modes share a two-process encoder limit.
+
+Optional GPU progressive conversion: add `--encoder nvenc` (NVIDIA),
+`--encoder qsv` (Intel), or `--encoder amf` (AMD). The selected hardware
+encoder must pass a tiny actual encode on your PC before the server starts.
+If not, select `--encoder cpu`; no silent fallback. FFmpeg build and GPU
+driver are prerequisites. This uses a hardware H.264 encoder with software
+input decoding/scaling; it does not claim hardware decode or HDR tone mapping.
+Real GPU hardware performance remains unverified in development.
 
 ### Multiple directories
 
@@ -56,22 +69,29 @@ separate, non-overlapping directory. Rescan using the dashboard.
 ```
 
 Types: movies, tv, music, photos, home, mixed. The scanner only reads allowed
-media extensions. A failed/inaccessible root aborts the scan rather than
+media extensions. Add `--scan-interval-minutes 15` to enable optional
+background scanning (0–1440; 0 is off). The dashboard reports scan state. A failed/inaccessible root aborts the scan rather than
 marking the previous catalog missing. Stable IDs persist on repeat scans.
 
 Users can search by title/local metadata, filter by library, see favorites,
 recent additions and continue watching, create ordered personal collections,
 play media and view photos. Administrators can create local accounts,
 restrict non-admin accounts to selected libraries, revoke their sessions,
-edit metadata, and see diagnostic counts. Existing viewers have access to
+edit metadata, and see diagnostic counts. Each user can review and revoke
+individual signed-in device sessions. Existing viewers have access to
 all libraries unless explicitly restricted; this is not rating-based filtering.
 Use the same-origin dashboard for all local operations.
 
 For metadata, place optional `Movie.json` beside `Movie.mp4` with fields such
 as `{"title":"My Movie","year":2020,"genre":"Adventure","summary":"..." }`.
 Supported fields include title, year, genre, summary, rating, series, season,
-episode, artist, album. Admin edit overrides sidecar data. No internet metadata
-provider or copyrighted artwork download is configured.
+episode, artist, album. Admin edit overrides JSON, which overrides local NFO.
+Adjacent UTF-8 SRT/VTT captions and JPEG/PNG/WebP poster or cover artwork
+also work. See [local sidecars](docs/LOCAL-SIDECARS.md) for exact file naming.
+Supported embedded text subtitle tracks can also be extracted through the
+configured FFmpeg/FFprobe pair; UTF-8 captions can shift to a progressive
+start offset. Bitmap subtitles and automatic subtitle/artwork downloads are
+not configured. No online provider is required.
 
 ### Backup and recovery
 
@@ -98,10 +118,13 @@ certificate warning bypass or expose the server through a public proxy.
 
 See [API v1](docs/API.md), [feature/acceptance roadmap](docs/PRODUCT-PLAN.md)
 and [test evidence](docs/TESTING.md). The project is still an independently
-built media engine, not complete Plex/Emby parity. Adaptive HLS, GPU conversion,
-subtitles, artwork/cast providers, tuners/DVR, device sync/casting,
-a native Windows service/tray installer, and physical PC acceptance remain
-further work. The separate iOS PWA is deferred at the owner's request.
+built media engine, not complete Plex/Emby parity. Prepared 360p/720p HLS, optional GPU encoding, local captions and artwork,
+and per-device session revocation have been added. Instant adaptive segment
+generation, bitmap subtitles, audio-track selection, HDR tone
+mapping, licensed external metadata/cast providers, synchronized playback/
+casting, native Windows service/tray installer and physical PC acceptance
+remain separate enhancements. TV/DVR and the separate iOS PWA are explicitly
+excluded at the owner's request.
 
 Media files, private databases, paths, passwords, tokens, certs and logs must
 never be committed to this public repository. Keep media roots trusted and

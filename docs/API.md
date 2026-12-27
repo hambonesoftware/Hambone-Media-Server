@@ -13,6 +13,20 @@ Avoid logging tokens and private data.
 | POST | /api/auth/login | None | username,password → token,expires_at,user and cookie |
 | GET | /api/auth/me | User | id,username,admin |
 | POST | /api/auth/logout | User | 204; revoke token |
+| GET | /api/auth/sessions | User | only own device session IDs, device label, created_at,last_seen,expires_at,current; no token hashes |
+| DELETE | /api/auth/sessions/{id} | Owner | revoke one own session |
+| GET | /api/admin/scan/status | Admin | running, last_started, last_finished, last_count, last_error |
+| GET | /api/media/{id}/subtitles | Authorized user | available local caption track IDs/labels/languages |
+| GET | /api/media/{id}/subtitles/{track_id} | Authorized user | sanitized WebVTT; optional start_ms offset |
+| GET | /api/media/{id}/embedded-subtitles | Authorized user | configured FFmpeg/FFprobe text track list |
+| GET | /api/media/{id}/embedded-subtitles/{index} | Authorized user | bounded text track conversion to safe WebVTT; optional start_ms |
+| GET | /api/media/{id}/artwork | Authorized user | bounded JPEG/PNG/WebP poster; 404 if absent |
+| GET | /api/hls/capabilities | User | prepared HLS profiles and limits |
+| POST | /api/media/{id}/hls | Authorized user | optional start_ms → 202 job_id,state |
+| GET | /api/hls/{id} | Job owner with current media access | job state, master_url when ready |
+| DELETE | /api/hls/{id} | Job owner | cancel and expire job (even if media permission removed) |
+| GET/HEAD | /api/hls/{id}/master.m3u8 | Job owner with current media access | validated master |
+| GET/HEAD | /api/hls/{id}/{profile}/{file} | Same as master | validated low/high playlist or named TS segment |
 | POST | /api/auth/password | User | current_password,new_password → 204; revoke all sessions |
 | GET | /api/admin/users | Admin | account and library grant summaries |
 | POST | /api/admin/users | Admin | username,password,admin → 201 |
@@ -42,6 +56,13 @@ local PC operator, never via HTTP. No arbitrary encoder arguments, remote file
 URLs, or HTTP-supplied filesystem paths. API page limit 1–200; no private OS
 paths in responses. A transcode stream is not byte-range seekable and must be
 restarted with an offset; it can stop on timeout, output ceiling, or codec error.
-HEVC/HDR tone mapping, adaptive bitrate, track selection, and native player
-acceptance are not implemented. Direct browser playback depends on browser
+HLS VOD uses two generated, validated renditions (360p/720p) with aligned
+segments. It is prepared, not immediate or live. Client ABR switching is
+player-dependent. Auth is checked for every playlist and segment. Temporary
+job directories are private to the process; cancellation or inactivity
+cleans them up, and cached or running jobs are capped at two. A crash could
+leave temporary files to clean up under the OS temp directory.
+Optional explicit hardware encoding applies to progressive MP4 only and is
+tested at startup on the operator's PC. No HDR tone mapping, bitmap subtitles or audio-track
+selection yet. Direct browser playback depends on browser
 codec support. No iOS PWA is supplied in this release.

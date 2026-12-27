@@ -266,3 +266,70 @@ pub async fn delete_collection(
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub fn migrate_sessions(c: &Connection) -> anyhow::Result<()> {
+    let mut q = c.prepare("PRAGMA table_info(sessions)")?;
+    let cols = q
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(q);
+    if !cols.iter().any(|s| s == "session_id") {
+        c.execute_batch("ALTER TABLE sessions ADD COLUMN session_id TEXT; UPDATE sessions SET session_id=lower(hex(randomblob(16))) WHERE session_id IS NULL;")?;
+    }
+    if !cols.iter().any(|s| s == "created_at") {
+        c.execute_batch("ALTER TABLE sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !cols.iter().any(|s| s == "last_seen") {
+        c.execute_batch("ALTER TABLE sessions ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !cols.iter().any(|s| s == "device") {
+        c.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN device TEXT NOT NULL DEFAULT 'Unknown client';",
+        )?;
+    }
+    c.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS session_id_idx ON sessions(session_id);")?;
+    Ok(())
+}
+#[derive(Serialize)]
+pub struct DeviceSession {
+    id: String,
+    device: String,
+    created_at: i64,
+    last_seen: i64,
+    expires_at: i64,
+    current: bool,
+}
+pub async fn sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<DeviceSession>>> {
+    let u = authenticated(&state, &headers).await?;
+    let hash = token_hash(bearer(&headers)?);
+    Ok(Json(db(&state,move|c|{
+        let mut q=c.prepare("SELECT session_id,device,created_at,last_seen,expires_at,token_hash=?2 FROM sessions WHERE user_id=?1 AND expires_at>?3 AND session_id IS NOT NULL ORDER BY last_seen DESC")?;
+        let rows=q.query_map(params![u.id,hash,now()],|r|Ok(DeviceSession{id:r.get(0)?,device:r.get(1)?,created_at:r.get(2)?,last_seen:r.get(3)?,expires_at:r.get(4)?,current:r.get(5)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }).await?))
+}
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    AxPath(id): AxPath<String>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    let u = authenticated(&state, &headers).await?;
+    if id.len() != 32 || !id.bytes().all(|v| v.is_ascii_hexdigit()) {
+        return Err(ApiError::bad("Invalid session ID"));
+    }
+    db(&state, move |c| {
+        if c.execute(
+            "DELETE FROM sessions WHERE session_id=?1 AND user_id=?2",
+            params![id, u.id],
+        )? != 1
+        {
+            return Err(ApiError::not_found());
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -1,6 +1,6 @@
 [package]
 name = "hambone-media-server"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
@@ -21,7 +21,8 @@ tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["io"] }
 walkdir = "2"
 zeroize = "1"
+tempfile = "3"
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

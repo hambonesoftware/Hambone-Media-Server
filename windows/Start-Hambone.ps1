@@ -13,7 +13,16 @@ if (Test-Path -LiteralPath $config) {
     $media = (Resolve-Path -LiteralPath $media).Path
     $ffmpeg = Read-Host 'Optional absolute path to trusted ffmpeg.exe (Enter to skip)'
     $ffprobe = Read-Host 'Optional absolute path to trusted ffprobe.exe (Enter to skip)'
-    $settings = [pscustomobject]@{ media = $media; ffmpeg = $ffmpeg; ffprobe = $ffprobe }
+    $encoder = 'cpu'
+    if ($ffmpeg) {
+        $choice = Read-Host 'Encoder cpu, nvenc (NVIDIA), qsv (Intel), amf (AMD) [cpu]'
+        if ($choice) { $encoder = $choice.ToLowerInvariant() }
+        if ($encoder -notin @('cpu','nvenc','qsv','amf')) { throw 'Unknown encoder choice.' }
+    }
+    $interval = Read-Host 'Optional auto-scan interval in minutes (0-1440) [0]'
+    if (-not $interval) { $interval = '0' }
+    if ($interval -notmatch '^\d{1,4}$' -or [int]$interval -gt 1440) { throw 'Invalid scan interval.' }
+    $settings = [pscustomobject]@{ media = $media; ffmpeg = $ffmpeg; ffprobe = $ffprobe; encoder = $encoder; scanInterval = [int]$interval }
     $settings | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding UTF8
 }
 & $exe --data-dir $data check-admin
@@ -25,6 +34,8 @@ if ($LASTEXITCODE -ne 0) {
 $serverArgs = @('--data-dir',$data,'serve','--media-root',[string]$settings.media)
 if ($settings.ffmpeg) { $serverArgs += @('--ffmpeg',[string]$settings.ffmpeg) }
 if ($settings.ffprobe) { $serverArgs += @('--ffprobe',[string]$settings.ffprobe) }
+if ($settings.encoder) { $serverArgs += @('--encoder',[string]$settings.encoder) }
+if ($settings.scanInterval) { $serverArgs += @('--scan-interval-minutes',[string]$settings.scanInterval) }
 Write-Host 'Open http://127.0.0.1:8096 on this PC. Ctrl+C stops the server.'
 Write-Host 'Launcher settings are stored privately in LocalAppData. LAN is opt-in through the documented HTTPS command.'
 & $exe @serverArgs
