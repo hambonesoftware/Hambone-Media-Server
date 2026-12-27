@@ -184,6 +184,7 @@ struct Job {
     owner: i64,
     media_id: i64,
     start_ms: u64,
+    audio_stream: Option<u32>,
     directory: TempDir,
     progress: Mutex<JobState>,
     cancel: watch::Sender<bool>,
@@ -194,6 +195,7 @@ pub(crate) struct JobView {
     job_id: String,
     media_id: i64,
     start_ms: u64,
+    audio_stream: Option<u32>,
     state: &'static str,
     master_url: Option<String>,
     error: Option<&'static str>,
@@ -217,6 +219,7 @@ impl Job {
             job_id: self.id.clone(),
             media_id: self.media_id,
             start_ms: self.start_ms,
+            audio_stream: self.audio_stream,
             state: label,
             master_url: url,
             error,
@@ -227,6 +230,7 @@ impl Job {
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartOptions {
     start_ms: Option<u64>,
+    audio_stream: Option<u32>,
 }
 #[derive(Serialize)]
 pub(crate) struct HlsCapabilities {
@@ -270,6 +274,7 @@ pub(crate) async fn start(
         return Err(ApiError::bad("start_ms exceeds 24 hours"));
     }
     video_demuxer(&path)?;
+    super::probe::validate_audio_stream(&state.probe, &path, options.audio_stream).await?;
     let executable = state.transcoder.executable()?;
     let slot = state
         .hls
@@ -279,7 +284,7 @@ pub(crate) async fn start(
         .map_err(|_| ApiError::busy())?;
     // Shared with the progressive fMP4 transcoder. One encoder process per job.
     let encoder = state.transcoder.acquire_permit()?;
-    let (job, rx) = make_job(&state.hls, user.id, id, offset, slot)?;
+    let (job, rx) = make_job(&state.hls, user.id, id, offset, options.audio_stream, slot)?;
     let view = job.view()?;
     tokio::spawn(generate(job.clone(), rx, executable, path, encoder));
     tokio::spawn(expire(state.hls.clone(), job));
@@ -290,6 +295,7 @@ fn make_job(
     owner: i64,
     media_id: i64,
     start_ms: u64,
+    audio_stream: Option<u32>,
     slot: OwnedSemaphorePermit,
 ) -> ApiResult<(Arc<Job>, watch::Receiver<bool>)> {
     // System temporary directories are unique and not publicly served. Keep the TempDir guard
@@ -304,6 +310,7 @@ fn make_job(
         owner,
         media_id,
         start_ms,
+        audio_stream,
         directory,
         progress: Mutex::new(JobState {
             phase: Phase::EncodingLow,
@@ -502,7 +509,11 @@ fn video_demuxer(path: &Path) -> ApiResult<&'static str> {
 fn offset_seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
+#[cfg(test)]
 fn arguments(path: &Path, start_ms: u64, p: Profile) -> ApiResult<Vec<OsString>> {
+    arguments_with_audio(path, start_ms, p, None)
+}
+fn arguments_with_audio(path: &Path, start_ms: u64, p: Profile, audio_stream: Option<u32>) -> ApiResult<Vec<OsString>> {
     if start_ms > MAX_START_MS {
         return Err(ApiError::bad("start_ms exceeds 24 hours"));
     }
@@ -544,12 +555,10 @@ fn arguments(path: &Path, start_ms: u64, p: Profile) -> ApiResult<Vec<OsString>>
         OsString::from("-i"),
         path.as_os_str().to_owned(),
     ]);
+    args.extend(["-map","0:V:0","-map"].into_iter().map(OsString::from));
+    args.push(super::probe::audio_map(audio_stream));
     args.extend(
         [
-            "-map",
-            "0:V:0",
-            "-map",
-            "0:a:0?",
             "-sn",
             "-dn",
             "-map_metadata",
@@ -661,6 +670,7 @@ async fn encode(
     input: &Path,
     start_ms: u64,
     p: Profile,
+    audio_stream: Option<u32>,
     cancel: &mut watch::Receiver<bool>,
     deadline: Instant,
 ) -> ApiResult<()> {
@@ -674,7 +684,7 @@ async fn encode(
     tokio::fs::create_dir(&dir)
         .await
         .map_err(|_| ApiError::internal())?;
-    let args = arguments(input, start_ms, p)?;
+    let args = arguments_with_audio(input, start_ms, p, audio_stream)?;
     let mut child = Command::new(executable)
         .args(args)
         .current_dir(dir)
@@ -850,6 +860,7 @@ async fn prepare(
             input,
             job.start_ms,
             p,
+            job.audio_stream,
             &mut cancel,
             deadline,
         )
@@ -952,6 +963,7 @@ mod tests {
             1,
             55,
             0,
+            None,
             manager.slots.clone().try_acquire_owned().unwrap(),
         )
         .unwrap();
@@ -960,6 +972,7 @@ mod tests {
             2,
             56,
             0,
+            None,
             manager.slots.clone().try_acquire_owned().unwrap(),
         )
         .unwrap();
@@ -1025,6 +1038,7 @@ mod tests {
             1,
             1,
             0,
+            None,
             manager.slots.clone().try_acquire_owned().unwrap(),
         )
         .unwrap();
