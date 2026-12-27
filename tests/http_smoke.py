@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         received=root/"received.webm";received.write_bytes(full)
         probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name","-of","csv=p=0",str(received)],check=True,capture_output=True,text=True)
         assert probe.stdout.strip()=="vp8"
-        capabilities=json.loads(request("/api/transcode/capabilities")[2]);assert capabilities["configured"]
+        capabilities=json.loads(request("/api/transcode/capabilities")[2]);assert capabilities["configured"] and capabilities["heights"]==[720,1080]
         tech=json.loads(request(f"/api/media/{item['id']}/probe")[2]);assert tech["streams"][0]["codec_name"]=="vp8"
         trans=f"/api/media/{item['id']}/transcode?start_ms=500"
         assert request(trans,method="HEAD")[0]==200
@@ -74,6 +74,11 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         target=root/"converted.mp4";target.write_bytes(converted)
         probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name","-of","csv=p=0",str(target)],check=True,capture_output=True,text=True)
         assert probe.stdout.strip()=="h264"
+        assert request(trans+"&height=2160")[0]==400
+        code,_,converted_small=request(trans+"&height=1080");assert code==200
+        target.write_bytes(converted_small)
+        small=json.loads(subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height,level","-of","json",str(target)],check=True,capture_output=True,text=True).stdout)["streams"][0]
+        assert (small["width"],small["height"],small["level"])==(320,180,40)
         assert request(f"/api/media/{item['id']}/favorite","PUT",{"favorite":True})[0]==204
         assert json.loads(request("/api/media?view=favorites")[2])["total"]==1
         assert request("/api/collections","POST",{"name":"Smoke playlist","media_ids":[item["id"]]})[0]==204
@@ -83,19 +88,19 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         assert request(f"/api/media/{item['id']}/artwork")[0]==200
         status,_,body=request(f"/api/media/{item['id']}/hls","POST",{"start_ms":0});assert status==202
         job=json.loads(body)["job_id"];job_path=f"/api/hls/{job}"
-        for _ in range(100):
+        for _ in range(300):
             info=json.loads(request(job_path)[2])
             if info["state"]=="ready":break
             if info["state"]=="failed":raise RuntimeError(info)
             time.sleep(.2)
         else:raise RuntimeError("HLS did not prepare")
-        master=request(info["master_url"])[2];assert b"low/index.m3u8" in master and b"high/index.m3u8" in master
-        for profile in ("low","high"):
+        master=request(info["master_url"])[2];assert b"low/index.m3u8" in master and b"high/index.m3u8" in master and b"fullhd/index.m3u8" in master
+        for profile in ("low","high","fullhd"):
             code,_,playlist=request(job_path+f"/{profile}/index.m3u8");assert code==200 and b"#EXT-X-ENDLIST" in playlist
             code,_,segment=request(job_path+f"/{profile}/seg_00000.ts");assert code==200 and segment[0]==0x47
             ts=root/f"{profile}.ts";ts.write_bytes(segment)
-            actual=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name,height","-of","json",str(ts)],check=True,capture_output=True,text=True)
-            info2=json.loads(actual.stdout)["streams"][0];assert info2["codec_name"]=="h264" and info2["height"]==(360 if profile=="low" else 720)
+            actual=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name,width,height,level","-of","json",str(ts)],check=True,capture_output=True,text=True)
+            info2=json.loads(actual.stdout)["streams"][0];assert info2["codec_name"]=="h264" and (info2["width"],info2["height"],info2["level"])=={"low":(640,360,31),"high":(1280,720,31),"fullhd":(1920,1080,40)}[profile]
         assert request(job_path+"/low/seg_99999.ts")[0]==404
         # Another valid local account must not read the owning account's cached segments.
         viewer_secret=secrets.token_urlsafe(20)
@@ -116,12 +121,21 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
         embedded_id=json.loads(request("/api/media?q=Embedded")[2])["items"][0]["id"]
         tracks=json.loads(request(f"/api/media/{embedded_id}/embedded-subtitles")[2]);assert len(tracks)==1
         code,_,subtitle=request(tracks[0]["url"]+"?start_ms=500");assert code==200 and b"Synthetic caption" in subtitle and b"00:00:00.000 --> 00:00:01.500" in subtitle,subtitle
+        # Actual full-HD source proves the progressive endpoint retains 1080p.
+        fullhd=media/"Full HD.mkv"
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=1920x1080:rate=30","-t","1","-threads","2","-c:v","mpeg4",str(fullhd)],check=True)
+        assert json.loads(request("/api/admin/scan","POST")[2])["media_count"]==3
+        hd_id=json.loads(request("/api/media?q=Full%20HD")[2])["items"][0]["id"]
+        status,_,hd=request(f"/api/media/{hd_id}/transcode?height=1080");assert status==200
+        target.write_bytes(hd)
+        hd_video=json.loads(subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=codec_name,width,height,level","-of","json",str(target)],check=True,capture_output=True,text=True).stdout)["streams"][0]
+        assert (hd_video["codec_name"],hd_video["width"],hd_video["height"],hd_video["level"])==("h264",1920,1080,40),hd_video
         progress=f"/api/media/{item['id']}/progress"
         assert request(progress,"PUT",{"position_ms":1200,"duration_ms":3000,"completed":False})[0]==200
         assert json.loads(request(progress)[2])["position_ms"]==1200
         assert request("/api/auth/logout","POST")[0]==204
         assert request(path)[0]==401
-        print("PASS: real Rust binary/HTTP login, cookie auth, origin guard, scan, streamed byte range, complete VP8/MP4, two real HLS variants, subtitle/artwork, FFprobe, favorites/playlists, progress, logout")
+        print("PASS: real Rust binary/HTTP login, cookie auth, origin guard, scan, streamed byte range, complete VP8/MP4, three real HLS variants and 1080p progressive, subtitle/artwork, FFprobe, favorites/playlists, progress, logout")
     finally:
         server.terminate()
         try:server.wait(timeout=10)
