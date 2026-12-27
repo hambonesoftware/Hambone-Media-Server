@@ -27,7 +27,7 @@ use tokio_stream::wrappers::ReceiverStream;
 const MAX_CONCURRENT: usize = 2;
 const MAX_START_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_DURATION: u64 = 2 * 60 * 60;
-const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const STARTUP_LIMIT: Duration = Duration::from_secs(30);
 const IO_IDLE_LIMIT: Duration = Duration::from_secs(45);
 const WALL_LIMIT: Duration = Duration::from_secs(MAX_DURATION + 600);
@@ -168,6 +168,8 @@ impl Transcoder {
 pub(crate) struct Capabilities {
     configured: bool,
     profile: &'static str,
+    heights: [u16; 2],
+    max_stream_bytes: u64,
     requires_ffmpeg_encoders: &'static str,
     concurrent_limit: usize,
     max_duration_seconds: u64,
@@ -184,6 +186,8 @@ pub(crate) async fn capabilities(
     Ok(Json(Capabilities {
         configured: state.transcoder.executable.is_some(),
         profile: "h264-aac-fragmented-mp4-720p",
+        heights: [720, 1080],
+        max_stream_bytes: MAX_BYTES,
         requires_ffmpeg_encoders: "selected H.264 encoder and AAC",
         encoder: state.transcoder.encoder,
         video_codec: state.transcoder.encoder.codec(),
@@ -197,6 +201,7 @@ pub(crate) async fn capabilities(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Options {
     start_ms: Option<u64>,
+    height: Option<u16>,
 }
 pub(crate) fn demuxer(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -215,7 +220,16 @@ pub(crate) fn demuxer(path: &Path) -> Option<&'static str> {
 fn offset_seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
+#[cfg(test)]
 fn arguments(path: &Path, start_ms: u64, encoder: Encoder) -> ApiResult<Vec<OsString>> {
+    arguments_for_height(path, start_ms, encoder, 720)
+}
+fn arguments_for_height(path: &Path, start_ms: u64, encoder: Encoder, height: u16) -> ApiResult<Vec<OsString>> {
+    let (width, maxrate, bufsize) = match height {
+        720 => (1280, "2500k", "5000k"),
+        1080 => (1920, "5000k", "10000k"),
+        _ => return Err(ApiError::bad("height must be 720 or 1080")),
+    };
     if start_ms > MAX_START_MS {
         return Err(ApiError::bad("start_ms exceeds 24 hours"));
     }
@@ -283,14 +297,31 @@ fn arguments(path: &Path, start_ms: u64, encoder: Encoder) -> ApiResult<Vec<OsSt
         .into_iter()
         .map(OsString::from),
     );
-    args.extend(encoder.settings().iter().map(OsString::from));
+    let settings = encoder.settings();
+    for (i, setting) in settings.iter().enumerate() {
+        let value = if height == 1080 && i > 0 && settings[i-1] == "-b:v" {
+            "4500k"
+        } else {
+            setting
+        };
+        args.push(OsString::from(value));
+    }
+    if height == 1080 {
+        // 1080p30 fits H.264 level 4.0. Hardware encoder profiles/levels remain
+        // encoder-selected; CPU x264 is explicitly constrained.
+        args.extend(["-fpsmax", "30"].into_iter().map(OsString::from));
+        if encoder == Encoder::Cpu {
+            args.extend(["-profile:v","main","-level:v","4.0"].into_iter().map(OsString::from));
+        }
+    }
+    let filter = format!("scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2");
     args.extend([
             "-maxrate",
-            "2500k",
+            maxrate,
             "-bufsize",
-            "5000k",
+            bufsize,
             "-vf",
-            "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+            &filter,
             "-force_key_frames",
             "expr:gte(t,n_forced*2)",
             "-c:a",
@@ -336,7 +367,7 @@ pub(crate) async fn stream(
     let path = authorized_media_path(&state, user.id, id).await?;
     let start_ms = options.start_ms.unwrap_or(0);
     let executable = state.transcoder.executable()?;
-    let args = arguments(&path, start_ms, state.transcoder.encoder)?;
+    let args = arguments_for_height(&path, start_ms, state.transcoder.encoder, options.height.unwrap_or(720))?;
     // HEAD does not reserve or launch an encoder.
     if method == Method::HEAD {
         return reply(Body::empty());
@@ -490,6 +521,16 @@ mod tests {
             Transcoder::disabled().executable(),
             Err(e) if e.status == StatusCode::SERVICE_UNAVAILABLE
         ));
+    }
+
+    #[test]
+    fn fullhd_options_are_bounded() {
+        assert!(arguments_for_height(Path::new("movie.mp4"),0,Encoder::Cpu,2160).is_err());
+        let args = arguments_for_height(Path::new("movie.mp4"),0,Encoder::Cpu,1080).unwrap();
+        assert!(args.windows(2).any(|p|p[0]=="-level:v" && p[1]=="4.0"));
+        assert!(args.windows(2).any(|p|p[0]=="-fpsmax" && p[1]=="30"));
+        assert!(args.windows(2).any(|p|p[0]=="-maxrate" && p[1]=="5000k"));
+        assert!(args.windows(2).any(|p|p[0]=="-vf" && p[1].to_string_lossy().contains("min(1920,iw)")));
     }
 
     #[test]
