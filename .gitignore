@@ -1,0 +1,14 @@
+*.log
+*.db
+*.sqlite*
+.env
+.env.*
+config/
+data/
+cache/
+media/
+backups/
+dist/
+*.key
+*.pem
+*.pfx
