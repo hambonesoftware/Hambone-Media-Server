@@ -31,8 +31,8 @@ use tokio_util::io::ReaderStream;
 const MAX_JOBS: usize = 2;
 const MAX_WINDOW_SECONDS: u64 = 7200;
 const MAX_START_MS: u64 = 86_400_000;
-const MAX_JOB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_FILES: usize = 4000;
+const MAX_JOB_BYTES: u64 = 9 * 1024 * 1024 * 1024;
+const MAX_FILES: usize = 6000;
 const MAX_SEGMENTS: usize = 1801;
 const MAX_PLAYLIST_BYTES: u64 = 1024 * 1024;
 const MAX_WALL: Duration = Duration::from_secs(3600);
@@ -100,41 +100,53 @@ fn cancelled() -> ApiError {
 enum Profile {
     Low,
     High,
+    FullHd,
 }
 impl Profile {
     fn name(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::High => "high",
+            Self::FullHd => "fullhd",
         }
     }
     fn resolution(self) -> (u32, u32) {
         match self {
             Self::Low => (640, 360),
             Self::High => (1280, 720),
+            Self::FullHd => (1920, 1080),
         }
     }
     fn bitrates(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Low => ("700k", "900k", "1800k"),
             Self::High => ("2200k", "2500k", "5000k"),
+            Self::FullHd => ("4500k", "5000k", "10000k"),
         }
     }
     fn floor_bandwidth(self) -> u64 {
         match self {
             Self::Low => 1_150_000,
             Self::High => 2_950_000,
+            Self::FullHd => 5_750_000,
+        }
+    }
+    fn level(self) -> &'static str {
+        match self {
+            Self::Low | Self::High => "3.1",
+            Self::FullHd => "4.0",
         }
     }
     fn parse(s: &str) -> Option<Self> {
         match s {
             "low" => Some(Self::Low),
             "high" => Some(Self::High),
+            "fullhd" => Some(Self::FullHd),
             _ => None,
         }
     }
 }
-const PROFILES: [Profile; 2] = [Profile::Low, Profile::High];
+const PROFILES: [Profile; 3] = [Profile::Low, Profile::High, Profile::FullHd];
 struct Variant {
     playlist: String,
     segments: HashSet<String>,
@@ -145,18 +157,21 @@ struct Manifest {
     master: String,
     low: Variant,
     high: Variant,
+    fullhd: Variant,
 }
 impl Manifest {
     fn variant(&self, p: Profile) -> &Variant {
         match p {
             Profile::Low => &self.low,
             Profile::High => &self.high,
+            Profile::FullHd => &self.fullhd,
         }
     }
 }
 enum Phase {
     EncodingLow,
     EncodingHigh,
+    EncodingFullHd,
     Ready(Manifest),
     Failed(&'static str),
 }
@@ -190,6 +205,7 @@ impl Job {
         let (label, url, error) = match &state.phase {
             Phase::EncodingLow => ("encoding_low", None, None),
             Phase::EncodingHigh => ("encoding_high", None, None),
+            Phase::EncodingFullHd => ("encoding_fullhd", None, None),
             Phase::Ready(_) => (
                 "ready",
                 Some(format!("/api/hls/{}/master.m3u8", self.id)),
@@ -215,7 +231,7 @@ pub(crate) struct StartOptions {
 #[derive(Serialize)]
 pub(crate) struct HlsCapabilities {
     configured: bool,
-    profiles: [&'static str; 2],
+    profiles: [&'static str; 3],
     mode: &'static str,
     max_jobs: usize,
     max_window_seconds: u64,
@@ -229,7 +245,7 @@ pub(crate) async fn capabilities(
     authenticated(&state, &headers).await?;
     Ok(Json(HlsCapabilities {
         configured: state.transcoder.executable().is_ok(),
-        profiles: ["640x360-h264-aac", "1280x720-h264-aac"],
+        profiles: ["640x360-h264-aac", "1280x720-h264-aac", "1920x1080-h264-aac"],
         mode: "prepared-vod",
         max_jobs: MAX_JOBS,
         max_window_seconds: MAX_WINDOW_SECONDS,
@@ -547,7 +563,7 @@ fn arguments(path: &Path, start_ms: u64, p: Profile) -> ApiResult<Vec<OsString>>
             "-profile:v",
             "main",
             "-level:v",
-            "3.1",
+            p.level(),
             "-b:v",
             bitrate,
             "-maxrate",
@@ -776,19 +792,27 @@ fn manifest(root: &Path) -> ApiResult<Manifest> {
     check_storage(root)?;
     let low = parse_variant(root, Profile::Low)?;
     let high = parse_variant(root, Profile::High)?;
-    // Both outputs use identical 30-fps timing and forced four-second closed-GOP keyframes.
-    // Reject unaligned variants instead of claiming adaptive switching on mismatched playlists.
-    if low.durations.len() != high.durations.len()
-        || low
-            .durations
-            .iter()
-            .zip(&high.durations)
-            .any(|(a, b)| (a - b).abs() > 0.1)
-    {
-        return Err(failed());
+    let fullhd = parse_variant(root, Profile::FullHd)?;
+    // All renditions use identical 30-fps timing and closed four-second GOPs.
+    for candidate in [&high, &fullhd] {
+        if low.durations.len() != candidate.durations.len()
+            || low.durations.iter().zip(&candidate.durations).any(|(a, b)| (a - b).abs() > 0.1) {
+            return Err(failed());
+        }
     }
-    let master=format!("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=640x360,FRAME-RATE=30.000\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION=1280x720,FRAME-RATE=30.000\nhigh/index.m3u8\n",low.bandwidth,high.bandwidth);
-    Ok(Manifest { master, low, high })
+    let mut result = Manifest {
+        master: String::from("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n"),
+        low, high, fullhd,
+    };
+    for p in PROFILES {
+        let (w,h) = p.resolution();
+        let bandwidth = result.variant(p).bandwidth;
+        result.master.push_str(&format!(
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={w}x{h},FRAME-RATE=30.000\n{}/index.m3u8\n",
+            p.name()
+        ));
+    }
+    Ok(result)
 }
 async fn prepare(
     job: &Arc<Job>,
@@ -806,6 +830,7 @@ async fn prepare(
             st.phase = match p {
                 Profile::Low => Phase::EncodingLow,
                 Profile::High => Phase::EncodingHigh,
+                Profile::FullHd => Phase::EncodingFullHd,
             };
         }
         encode(
@@ -1000,8 +1025,11 @@ mod tests {
         .expect("fixture completed")
         .unwrap();
         assert!(data.master.contains("low/index.m3u8") && data.master.contains("high/index.m3u8"));
+        assert!(data.master.contains("fullhd/index.m3u8"));
+        assert!(data.master.contains("RESOLUTION=1920x1080"));
         assert!(data.low.segments.len() >= 2);
         assert_eq!(data.low.segments.len(), data.high.segments.len());
+        assert_eq!(data.low.segments.len(), data.fullhd.segments.len());
         for p in PROFILES {
             let first = job.directory.path().join(p.name()).join("seg_00000.ts");
             let bytes = std::fs::read(first).unwrap();
