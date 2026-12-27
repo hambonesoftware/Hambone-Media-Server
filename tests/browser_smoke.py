@@ -80,6 +80,13 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             direct_card.get_by_role("button", name="♥ Favorite", exact=True).wait_for()
             page.locator("#view").select_option("favorites")
             page.get_by_role("heading", name="Synthetic sample").wait_for()
+            # Regression: no media source is attached while subtitle discovery is pending.
+            # The old code set src first and later called video.load(), resetting a started video.
+            subtitle_source_states=[]
+            def check_subtitle_source(route):
+                subtitle_source_states.append(page.locator("#video").get_attribute("src"))
+                route.continue_()
+            page.route("**/api/media/*/embedded-subtitles",check_subtitle_source)
             page.get_by_role("button", name="Play", exact=True).click()
             # Poll from the test process, not page.wait_for_function's eval
             # (the server deliberately prohibits unsafe-eval in CSP).
@@ -91,6 +98,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                     time.sleep(.1)
                 raise AssertionError(f"{label}: {video.evaluate('v=>({time:v.currentTime,duration:v.duration,ready:v.readyState,paused:v.paused,error:v.error?.message,network:v.networkState})')}")
             until(lambda: video.evaluate("v => v.readyState") >= 1, "video metadata did not load")
+            assert subtitle_source_states and all(src is None for src in subtitle_source_states),subtitle_source_states
             video.evaluate("v => v.play()")
             until(lambda: video.evaluate("v => v.currentTime") > .4, "video did not advance")
             video.evaluate("v => {v.currentTime=2.0}")
@@ -117,6 +125,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             until(lambda: video.evaluate("v => v.readyState") >= 1, "adaptive video metadata did not load",30)
             video.evaluate("v => v.play()")
             until(lambda: video.evaluate("v => v.currentTime") > .4, "adaptive video did not advance",30)
+            assert len(subtitle_source_states)>=3 and all(src is None for src in subtitle_source_states),subtitle_source_states
             page.locator("#quality-label").wait_for()
             assert page.locator("#quality option").count() == 4
             assert sorted(page.locator("#quality option").all_text_contents()) == ["1080p","360p","720p","Auto"]
