@@ -1,58 +1,83 @@
-# Product plan: Hambone media platform
+# Hambone Media Server — native Rust product plan
 
-## Goal
+## Decision
 
-A PC-hosted, family-oriented media server and an independently developed iPhone/iPad PWA. Local account creation and authentication are essential; no mandatory third-party identity, subscription, or public exposure. Free open-source components and content the household is authorized to access. This is feature-parity engineering, not an assertion of current parity.
+Original server, not a Jellyfin, Plex, or Emby wrapper. Rust owns the HTTP API,
+authentication, database/schema, library scanner, media identity, authorization,
+stream delivery, sessions, and playback state. Use FFmpeg/ffprobe as subordinate
+codec/inspection tools, not a media-server dependency. Build an independent
+iOS/iPadOS PWA repository after stabilizing the server API. No cloud account or
+subscription required for local media and accounts.
 
-## Architecture
+## Architecture direction
 
-- **Engine:** independent upstream [Jellyfin server](https://github.com/jellyfin/jellyfin) installed by the user from the official Windows distribution. It supplies the database, media indexing, metadata, library/user permissions, playback, FFmpeg transcoding, subtitles, artwork, and session API. Jellyfin is GPL-2.0; retain its notices if distributing or modifying it. This repository does not redistribute its binaries or source.
-- **Windows manager:** own app providing setup status, local server launch/management, official installer access, and a link to the engine's existing administration UI. No credentials in the manager. Auto-start and updates should use supported Windows tray/service mechanisms, with explicit administrator consent. Media folders default to read-only.
-- **Client repository (next phase):** separately build the original Hambone PWA and use the engine API. The client should support saved server profiles, on-server local login, browse, play, search, user settings, watch state and device-friendly controls. Use the engine's documented API and pinned upstream OpenAPI version.
-- **Network boundary:** server default to trusted LAN, disable remote access and automatic router mapping at setup. Never expose this service directly from an unpatched host. GitHub Pages may distribute a demo shell, but an HTTPS public page cannot reliably connect to an insecure local HTTP API. Production PWA assets and API should be served from the same HTTPS origin on the PC or a trusted private VPN/proxy. Do not disable TLS checks or use wildcard credentialed CORS. No public-facing access until explicitly enabled and tested.
-- **Identity:** create server-local administrator in setup; each family member gets separate local credentials, role, library restrictions, and watch state. No hardcoded accounts or passwords. API session tokens are issued on successful login and revoked on logout; design client for memory-only token or future same-origin HttpOnly session bridge. Never persist account passwords in browser or commit them.
-- **Upgrades and backups:** keep upstream versions separately pinned/tested. Back up database/configuration locally; validate restore. Media files remain outside repository.
+- `server`: Rust async HTTP service, originally loopback-only. SQLite catalog,
+  salted Argon2id password hashing, revocable random per-user sessions, admin-only
+  mutations, structured migrations and persistent progress.
+- `library`: allowlisted local directories, stable item IDs, media file
+  discovery/read-only scans, metadata providers, background queues, error recovery.
+  Never accept a file-system path directly from a playback client; map authorized
+  item IDs to contained media paths. Prevent symlink/junction traversal and
+  path escape. Keep data/media outside the source checkout.
+- `playback`: authenticated direct-stream byte ranges; inspect tracks using
+  ffprobe; an explicit transcoding scheduler will run FFmpeg with argument
+  arrays, constrained input/output paths, controlled codecs, resource limits,
+  cancellation, no shell interpolation, and cleanup. Support HLS, subtitles,
+  seeking, capability negotiation, direct play/remux/transcode and HDR.
+- `identity`: local accounts, password hashing, session expiry/revocation,
+  permissions and library visibility. Later device sessions, parent profiles,
+  account recovery, rate limits, audit event retention. Do not allow remote
+  login until HTTPS, origin protection and tests are ready.
+- `ui`: first browser/CLI administration then native Windows tray/config
+  installer. Separate PWA client builds static UI and uses versioned REST API.
+  Host client and API under same trusted HTTPS origin; public GitHub Pages only
+  a fixture/demo, not an insecure LAN gateway. No service-worker cache of private
+  media, credentials or metadata by default.
+- `ops`: versioned database migrations, snapshot/restore, safe updates, separate
+  logs without credentials or private media paths where possible, Windows
+  installer/service, optional private VPN. No automatic router forwarding.
 
-## Capability and acceptance matrix
+## Feature matrix
 
-Status key: **engine** means available in upstream Jellyfin subject to configuration; **planned** means our manager/client has not yet implemented or validated it. Engine capabilities are not evidence of our app's integration. Each feature requires real smoke/acceptance evidence.
+Status at design baseline: all features below require implementation and
+verification; the first Rust MVP will cover a narrow slice (local auth, catalog,
+direct byte-range streaming, progress). Do not claim Plex/Emby parity from API
+stubs.
 
-| Domain | Scope | Foundation | Acceptance |
-|---|---|---|---|
-| Windows lifecycle | Interactive setup, health, open dashboard, start/stop, tray, startup, update, graceful shutdown | Engine tray; manager planned | Fresh Windows user install; restart preserves library; no surprise firewall/port changes |
-| Local authentication | First admin, independent family accounts, password change/reset, logout/revocation, sessions | Engine | Offline LAN login and failed password; separate watch states; no central account |
-| Permissions | Per-user libraries, admin capabilities, device policy, age/parental restrictions | Engine | Child account cannot access restricted media or admin endpoints |
-| Library management | Movies, television, music, music videos, photos, home videos, collections, multiple folders, scan/refresh | Engine | Fixture libraries index; changes detected; no user-media deletion by default |
-| Metadata | Artwork, cast, posters, seasons/episodes, matching/editing, sort, subtitle metadata, NFO | Engine | Local metadata works offline; online providers optional and configurable |
-| Browse & discovery | Home, continue watching, recently added, favorites, search, genres, filters, collections | Engine API; PWA planned | Correct user scoping; loading/empty/error views |
-| Playback | Direct play, direct stream, adaptive transcode, progress, seek, resume, bitrate, audio/subtitle tracks, chapters, autoplay | Engine; PWA planned | Test H.264 MP4 + MKV/HEVC transcode, subtitles, seek, resumption on iOS |
-| Hardware transcode | Intel QSV, NVIDIA NVENC, AMD GPU support as hardware allows, HDR-to-SDR | Engine | Verify real PC GPU/driver and FFmpeg transcode logs; software fallback |
-| Music | Artists/albums, tracks, queues, playlists, repeat/shuffle, background playback where browser permits | Engine; PWA planned | Queue advances; playback survives screen locking only if OS supports it |
-| Photos | Personal photo albums, browsing/slideshow | Engine; PWA planned | Access restrictions and image navigation |
-| Live TV/DVR | Supported tuner, licensed/authorized channel playlists, EPG, scheduling/recordings | Engine; requires hardware/guide | Tune/record a lawful source, server storage limits |
-| Offline | Download eligible personal media, on-device index, remove/download management | PWA planned | Confirm iOS storage quota, background and offline limits; no caching private content by default |
-| Multi-device | Active sessions, remote control, playback reporting, casting and SyncPlay | Engine; PWA planned | Test client capability; platform limitations documented |
-| Remote access | Optional private VPN and validated HTTPS; optional managed domain later | Planned, opt-in | No default internet ports; verify authenticated encrypted remote playback |
-| Administration | Users, libraries, transcode settings, live sessions, logs, backup/restoration, plugins | Engine dashboard; manager planned | Nonadmin denied; recovery verified on fixture |
-| Accessibility | Responsive iPhone/iPad, focus/keyboard, VoiceOver labels, large touch targets, captions | PWA planned | Real Safari/iOS checks |
-| Security | Local-only credentials, TLS, safe update, no media/secrets in git, no default remote exposure | Required throughout | Versioned test plan, user isolation/security tests before remote use |
+| Domain | Required planned capability | Acceptance evidence |
+|---|---|---|
+| Windows lifecycle | Desktop/tray manager, installer, start/stop/status, optional startup and service, graceful shutdown, update/rollback | Real PC clean install and restart preserving settings |
+| Local identity | First-admin bootstrap, local account management, password change/reset, revoke sessions, expiry, roles | Local/offline login succeeds; wrong passwords denied; other users isolated |
+| Security | LAN-first, trusted HTTPS and same-origin client, rate limit, CSRF/origin policy, safe secret storage, explicit remote opt-in | Authz tests, path escape rejection, TLS/device smoke test |
+| Catalog | Multiple media roots, movie/TV/music/photo/home-video library types, recursive scan, incremental changes, watchers, duplicate detection | Fixture hierarchy indexed with stable IDs; missing files handled; no accidental deletes |
+| Metadata | Tags, ffprobe technical info, artwork/cast/episodes, matching, manual edits, poster caches, local NFO, optional licensed providers | Local metadata independent of internet, online providers configurable |
+| Browse | Continue watching, recently added, library, search, filters, favorites, genres, collections, playlists | Per-user views and empty/errors; pagination |
+| Direct play | MIME/content range, seek, progress, playback session IDs | Byte-range tests; actual H.264 MP4 seek and resume |
+| Transcode | FFmpeg HLS/adaptive quality, remux/conversion, audio/subtitle selection, chapters, HDR tone mapping, hardware accelerators | CPU/GPU fixture playback, cancellation, cleanup, per-client cap |
+| Family profiles | Restricted libraries, age/rating/pin restrictions, admin/family roles | Child cannot access forbidden item/API/stream |
+| Music & photos | Artists/albums/tracks, queues/shuffle/repeat, artwork, slideshow | Real browser/iPhone playback and image navigation |
+| Live TV/DVR | Legitimate tuners, authorized playlists, guide, timeshift, record schedule/limits | Real tuner or lawful fixture playback and recording |
+| Offline | User-approved downloads, offline index, storage quota and removal | Test Safari storage and OS background limitations |
+| Device/session | Multiple clients, active playback, remote controls, optional synchronized playback/casting | Multi-device test and explicit browser capabilities |
+| Admin | Library/user editing, activity, transcode jobs, resource health, diagnostics, backups and restore, notifications | Restore fixture DB, admin authorization and private log controls |
+| Remote | Optional VPN or domain/HTTPS setup, no default external exposure | Authenticated encrypted connection without cloud account |
+| PWA | Responsive iPhone/iPad design, home/search/browse/detail, player, local login, profile selection, settings, accessibility | Physical iOS Safari/Add to Home Screen tests |
+| Maintenance | Windows/Linux builds, automated unit/integration tests, dependency lock/audit, release artifacts | CI plus physical Windows+iPhone acceptance |
 
-## Boundaries
-
-Paid/proprietary Plex content catalogues, commercial streaming services, DRM-protected media, provider subscriptions, and platform-specific native behaviors are not automatically reproduced by a self-hosted PWA. User-owned media streaming and legitimate tuner/guide/plugin integrations are in scope. For iOS offline files, background playback, casting, 4K/HDR and local network discovery, verify device/browser support rather than promising parity.
+Commercial licensed streaming catalogs, DRM circumvention and provider-paid content
+are not automatically included. Use media the owner has rights to stream; native
+casting, notifications, background and offline features must be evaluated on iOS
+rather than promised.
 
 ## Milestones
 
-1. Windows engine installation and Hambone manager, local admin setup, fixture health and one library/player smoke test.
-2. Dedicated client repository, secure same-origin connectivity, native-feeling responsive PWA, local account login/logout and library browsing.
-3. Playback capability negotiation (direct/HLS transcoding), resume, subtitles, music, metadata and preferences.
-4. Family permissions, TV/DVR, downloads, casting/device sessions, backups, optional secure remote access.
-5. Feature audit against original scope, real Windows+iPhone acceptance testing and documented remaining OS/provider limitations.
-
-## References
-
-- [Jellyfin Windows installation](https://jellyfin.org/docs/general/installation/windows/)
-- [Local users and permissions](https://jellyfin.org/docs/general/server/users/), [libraries](https://jellyfin.org/docs/general/server/libraries/)
-- [Networking](https://jellyfin.org/docs/general/post-install/networking/), [reverse proxies](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/)
-- [Transcoding](https://jellyfin.org/docs/general/server/transcoding/), [live TV](https://jellyfin.org/docs/general/server/live-tv/index.html), [backup and restore](https://jellyfin.org/docs/general/administration/backup-and-restore/)
-- [Source and API documentation](https://github.com/jellyfin/jellyfin) (the installed server exposes Swagger at /api-docs/swagger/index.html).
+1. Original Rust service and real integration test: CLI bootstrap, local login,
+   scanner, catalog, authenticated direct byte-range playback, user progress.
+2. Rust modularization, admin browser UI and library/user management;
+   Windows release build and one-click local setup, real PC test.
+3. FFmpeg probing and playback policy engine/HLS; metadata, watch state, search.
+4. Separate iOS PWA repo; same-origin HTTPS and local auth; playback acceptance.
+5. Family permissions, playlists/collections, audio/photos, offline,
+   live TV/DVR, casting, monitoring, backup and optional encrypted remote access.
+6. Feature-by-feature parity validation. Only claim completed capabilities with
+   actual test evidence.

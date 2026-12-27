@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hambone Media Server | Local administration</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><strong>HAMBONE</strong><span>MEDIA SERVER / RUST ENGINE</span><span id="health">Connecting…</span></header>
+<main>
+<section id="login" class="card">
+<h1>Welcome back.</h1><p>Sign in using an account created on this computer. No cloud account required.</p>
+<form id="login-form">
+<label>Username<input id="username" autocomplete="username" required maxlength="64"></label>
+<label>Password<input id="password" type="password" autocomplete="current-password" required maxlength="1024"></label>
+<button type="submit">Sign in</button>
+</form>
+<p id="login-status" role="status"></p>
+</section>
+<section id="dashboard" hidden>
+<div class="card toolbar"><div><h1>Your library</h1><p id="identity"></p></div><div><button id="scan" hidden>Scan library</button><button id="refresh">Refresh</button><button id="logout">Sign out</button></div></div>
+<p id="status" role="status"></p>
+<div class="card player" id="player-card" hidden><h2 id="playing-title"></h2><video id="video" controls playsinline preload="metadata"></video><p>Direct playback uses the Rust range-stream endpoint. Unsupported codecs require future transcoding.</p></div>
+<div class="library" id="media"></div><nav><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></nav>
+</section>
+</main>
+<footer>Loopback development server · media files remain on your PC</footer>
+</body>
+</html>
