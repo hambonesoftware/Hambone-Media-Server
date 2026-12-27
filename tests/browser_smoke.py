@@ -23,9 +23,14 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
     media = root / "media"
     media.mkdir()
     data = root / "data"
+    # Keep a known browser-portable direct-play control separate from the multi-track
+    # source: Chromium native audio-track handling is container/browser-dependent.
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=24", "-t", "6", "-c:v",
+                    "libvpx", "-pix_fmt", "yuv420p", str(media / "Synthetic sample.webm")],check=True)
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                     "testsrc2=size=320x180:rate=24", "-f","lavfi","-i","anullsrc=r=48000:cl=mono","-f","lavfi","-i","sine=frequency=1000:sample_rate=48000","-map","0:v:0","-map","1:a:0","-map","2:a:0","-c:a","libvorbis","-metadata:s:a:1","title=Alternate audio", "-t", "6", "-c:v",
-                    "libvpx", "-pix_fmt", "yuv420p", str(media / "Synthetic sample.webm")],
+                    "libvpx", "-pix_fmt", "yuv420p", str(media / "Dual audio source.webm")],
                    check=True)
     password = secrets.token_urlsafe(20)
     child = pexpect.spawn(str(binary), ["--data-dir", str(data), "create-user",
@@ -70,8 +75,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.get_by_text("Your library").wait_for()
             page.get_by_role("button", name="Scan library").click()
             page.get_by_role("heading", name="Synthetic sample").wait_for()
-            page.get_by_role("button", name="♡ Favorite", exact=True).click()
-            page.get_by_role("button", name="♥ Favorite", exact=True).wait_for()
+            direct_card=page.locator("article").filter(has=page.get_by_role("heading",name="Synthetic sample",exact=True))
+            direct_card.get_by_role("button", name="♡ Favorite", exact=True).click()
+            direct_card.get_by_role("button", name="♥ Favorite", exact=True).wait_for()
             page.locator("#view").select_option("favorites")
             page.get_by_role("heading", name="Synthetic sample").wait_for()
             page.get_by_role("button", name="Play", exact=True).click()
@@ -83,17 +89,30 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                 while time.monotonic()<deadline:
                     if predicate(): return
                     time.sleep(.1)
-                raise AssertionError(label)
+                raise AssertionError(f"{label}: {video.evaluate('v=>({time:v.currentTime,duration:v.duration,ready:v.readyState,paused:v.paused,error:v.error?.message,network:v.networkState})')}")
             until(lambda: video.evaluate("v => v.readyState") >= 1, "video metadata did not load")
             video.evaluate("v => v.play()")
             until(lambda: video.evaluate("v => v.currentTime") > .4, "video did not advance")
             video.evaluate("v => {v.currentTime=2.0}")
             until(lambda: video.evaluate("v => v.currentTime") >= 2, "seek did not advance")
             video.evaluate("v => v.pause()")
-            until(lambda: page.request.get(url+"/api/media/1/progress").json()["position_ms"] >= 1000, "progress not saved")
+            items=page.request.get(url+"/api/media").json()["items"]
+            direct_id=next(i["id"] for i in items if i["title"]=="Synthetic sample")
+            dual_id=next(i["id"] for i in items if i["title"]=="Dual audio source")
+            until(lambda: page.request.get(url+f"/api/media/{direct_id}/progress").json()["position_ms"] >= 1000, "progress not saved")
+            # Exercise server-side track selection on a distinct dual-audio original.
+            # Native browser direct playback is not a prerequisite for conversion.
+            page.locator("#view").select_option("")
+            dual_card=page.locator("article").filter(has=page.get_by_role("heading",name="Dual audio source",exact=True))
+            dual_card.get_by_role("button",name="Play",exact=True).click()
             page.locator("#audio-stream-label").wait_for()
             page.locator("#audio-stream").select_option(value="2")
-            page.get_by_role("button",name="Adaptive stream (360p / 720p / 1080p)").click()
+            assert "Alternate audio" in page.locator("#audio-stream option:checked").inner_text()
+            with page.expect_response(lambda r:r.url==url+f"/api/media/{dual_id}/hls" and r.request.method=="POST") as job_response:
+                page.get_by_role("button",name="Adaptive stream (360p / 720p / 1080p)").click()
+            job=job_response.value
+            assert job.status==202 and job.json()["audio_stream"]==2
+            assert job.request.post_data_json["audio_stream"]==2
             page.get_by_text("Adaptive HLS · 360p / 720p / 1080p prepared",exact=False).wait_for(timeout=90000)
             until(lambda: video.evaluate("v => v.readyState") >= 1, "adaptive video metadata did not load",30)
             video.evaluate("v => v.play()")
@@ -107,7 +126,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.get_by_role("heading", name="Welcome back.").wait_for()
             assert page.request.get(url+"/api/media").status == 401
             browser.close()
-        print("PASS: actual loopback HTTP server, local login, scan, browser playback, seek, progress, adaptive playback/quality options, logout")
+        print("PASS: actual loopback HTTP server, local login, scan, browser playback, seek, progress, selected-audio adaptive playback/quality options, logout")
     finally:
         server.terminate()
         try:
