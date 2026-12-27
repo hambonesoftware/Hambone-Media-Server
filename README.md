@@ -7,12 +7,25 @@ conversion and media inspection; they are not other media servers.
 
 ## Run on Windows
 
-Download the most recent successful [Windows GitHub Actions artifact](https://github.com/hambonesoftware/Hambone-Media-Server/actions).
-Extract the entire package, not just the executable. Run `Start-Hambone.cmd`
-for a guided local setup (or run `Start-Hambone.ps1` in PowerShell according to
-your system's script policy). It asks for your media directory, optional
-trusted FFmpeg/FFprobe paths, and a first local administrator. It stores
-launcher options in your private LocalAppData folder.
+Download the most recent successful [Windows package](https://github.com/hambonesoftware/Hambone-Media-Server/actions).
+Extract the entire ZIP into a folder you own. Double-click
+**`hambone-media-tray.exe`**. On the first run, a visible native Rust setup
+console asks for your media folder, optional FFmpeg/FFprobe paths, encoder
+and scan interval, and first local administrator password. It saves private
+launcher options (never passwords) in LocalAppData and starts the server.
+No PowerShell script or execution-policy bypass is needed.
+
+After setup, the tray runs without a persistent console window. Find its teal
+H/play icon in the Windows notification area (check hidden icons if needed).
+Right-click for Start Server, Stop Server, Open Dashboard, Status, and Exit.
+Double-click opens the local dashboard. The companion starts
+`hambone-media-server.exe` from the same folder, so both executables must be
+kept together. It controls only its own child, refuses to take over other
+processes using port 8096, defaults to loopback, and does not modify firewall,
+router, Windows startup or services. Normal Stop/Exit requests graceful
+shutdown; after a 15-second drain timeout the managed process tree is stopped.
+Local settings and server log stay under `%LOCALAPPDATA%\HamboneMediaServer`.
+Actual physical Windows UI acceptance remains to be tested.
 
 Alternatively, open PowerShell in the extracted folder:
 
@@ -26,8 +39,9 @@ and is never a command argument. Run **http://127.0.0.1:8096/** on the PC;
 sign in, click Scan library, browse and play. Stop with Ctrl+C.
 
 Build from source with [official Rust](https://rustup.rs/) and its Windows
-C++ toolchain: `cargo build --locked --release`. The executable is
-`target\release\hambone-media-server.exe`.
+C++ toolchain: `cargo build --locked --release`. The executables are
+`target\release\hambone-media-server.exe` and
+`target\release\hambone-media-tray.exe`.
 
 ### Conversion and technical details
 
@@ -122,7 +136,7 @@ built media engine, not complete Plex/Emby parity. Prepared 360p/720p/1080p HLS,
 and per-device session revocation have been added. Instant adaptive segment
 generation, bitmap subtitles, audio-track selection, HDR tone
 mapping, licensed external metadata/cast providers, synchronized playback/
-casting, native Windows service/tray installer and physical PC acceptance
+casting, native Windows service/installer and physical PC acceptance
 remain separate enhancements. TV/DVR and the separate iOS PWA are explicitly
 excluded at the owner's request.
 

@@ -1,5 +1,11 @@
+param([switch]$ConfigureOnly)
 # Interactive, local-only launcher. It never modifies firewall/router settings.
 $ErrorActionPreference = 'Stop'
+trap {
+    Write-Host ('Setup or startup failed: ' + $_.Exception.Message) -ForegroundColor Red
+    if ($ConfigureOnly) { [void](Read-Host 'Press Enter to close setup') }
+    exit 1
+}
 $exe = Join-Path $PSScriptRoot 'hambone-media-server.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Extract the executable into the same folder as this script.' }
 $data = Join-Path $env:LOCALAPPDATA 'HamboneMediaServer'
@@ -31,6 +37,7 @@ if ($LASTEXITCODE -ne 0) {
     & $exe --data-dir $data create-user --username $username --admin
     if ($LASTEXITCODE -ne 0) { throw 'Account creation did not complete.' }
 }
+if ($ConfigureOnly) { Write-Host 'Hambone setup saved.'; exit 0 }
 $serverArgs = @('--data-dir',$data,'serve','--media-root',[string]$settings.media)
 if ($settings.ffmpeg) { $serverArgs += @('--ffmpeg',[string]$settings.ffmpeg) }
 if ($settings.ffprobe) { $serverArgs += @('--ffprobe',[string]$settings.ffprobe) }

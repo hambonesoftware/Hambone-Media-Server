@@ -319,6 +319,49 @@ fn response_headers(mut response: Response, https: bool) -> Response {
     response
 }
 
+/// The native tray may request normal shutdown with a private, unique
+/// local marker. No network endpoint or arbitrary file writes are involved.
+/// Direct server use continues to stop on Ctrl+C.
+async fn tray_shutdown_marker() {
+    let Some(path) = std::env::var_os("HAMBONE_TRAY_STOP_FILE").map(PathBuf::from) else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    let valid = path.is_absolute()
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.starts_with("tray-stop-")
+                && n.ends_with(".signal")
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        });
+    if !valid {
+        std::future::pending::<()>().await;
+        return;
+    }
+    loop {
+        if tokio::fs::symlink_metadata(&path)
+            .await
+            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+async fn console_shutdown_signal() {
+    // A GUI-launched hidden Windows child may have no console signal handler.
+    // Handler setup failure must not masquerade as a shutdown request.
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+async fn shutdown_signal() {
+    tokio::select! {
+        _ = console_shutdown_signal() => {},
+        _ = tray_shutdown_marker() => {},
+    }
+}
+
 /// Start exactly one listener. TLS requires operator-provided trusted certificate/key.
 /// There is no HTTP fallback, proxy-header trust, redirect listener, UPnP, or port forwarding.
 pub async fn serve(
@@ -337,7 +380,7 @@ pub async fn serve(
         let handle = axum_server::Handle::new();
         let stop = handle.clone();
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            shutdown_signal().await;
             stop.graceful_shutdown(Some(Duration::from_secs(5)));
         });
         println!(
@@ -362,7 +405,7 @@ pub async fn serve(
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            shutdown_signal().await;
         })
         .await?;
     }

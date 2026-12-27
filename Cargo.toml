@@ -1,6 +1,6 @@
 [package]
 name = "hambone-media-server"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
@@ -26,3 +26,8 @@ roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+[workspace]
+members = ["tray"]
+default-members = [".", "tray"]
+resolver = "2"

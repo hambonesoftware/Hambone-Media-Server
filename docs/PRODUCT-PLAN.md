@@ -39,7 +39,7 @@ subscription required for local media and accounts.
 
 ## Feature matrix
 
-Current 0.3 baseline: the Rust service now includes local account management,
+Current 0.4 baseline: the Rust service now includes local account management,
 per-library family grants, multiple roots, local JSON metadata and manual edits,
 search/favorites/resume/recent views, private ordered collections, photo
 display, FFprobe technical data, bounded fixed-profile H.264/AAC conversion,
@@ -49,9 +49,9 @@ The table below defines broader product acceptance, not a claim of parity.
 0.3 adds prepared 360p/720p/1080p HLS VOD and selectable 1080p progressive conversion, optional tested-at-startup hardware
 encoder profiles (physical GPU acceptance pending), local and embedded text subtitle tracks,
 local artwork, NFO fallback, periodic scan monitoring, and per-device session
-revocation. TV/DVR and iOS PWA are explicitly excluded. Remaining
+revocation. 0.4 adds the native Rust Windows tray companion and first-run setup. TV/DVR and iOS PWA are explicitly excluded. Remaining
 enhancements include just-in-time HLS and further profiles, bitmap subtitle/audio track selection, HDR tone mapping, ratings, optional licensed
-external metadata/cast providers, full Windows service/tray lifecycle,
+external metadata/cast providers, full Windows service/installer lifecycle,
 casting/sync and real device acceptance.
 
 | Domain | Required planned capability | Acceptance evidence |

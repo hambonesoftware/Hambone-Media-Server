@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "hambone-media-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -506,6 +506,15 @@ dependencies = [
  "tower",
  "walkdir",
  "zeroize",
+]
+
+[[package]]
+name = "hambone-media-tray"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

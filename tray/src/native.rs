@@ -1,0 +1,832 @@
+//! Native Windows notification-area controller. No browser framework or console.
+use crate::config::Settings;
+use std::{
+    cell::RefCell,
+    ffi::{c_void, OsStr},
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    mem::{size_of, zeroed},
+    net::{SocketAddr, TcpListener, TcpStream},
+    os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    ptr::{null, null_mut},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use windows_sys::Win32::{
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT,
+        WPARAM,
+    },
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+        LibraryLoader::GetModuleHandleW,
+        Threading::{CreateMutexW, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW},
+    },
+    UI::{
+        Shell::{
+            ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+            NIM_MODIFY, NOTIFYICONDATAW,
+        },
+        WindowsAndMessaging::*,
+    },
+};
+
+const CALLBACK: u32 = WM_APP + 1;
+const TIMER_ID: usize = 1;
+const ICON_ID: u32 = 1;
+const ID_OPEN: usize = 100;
+const ID_START: usize = 101;
+const ID_STOP: usize = 102;
+const ID_STATUS: usize = 103;
+const ID_EXIT: usize = 104;
+const START_LIMIT: Duration = Duration::from_secs(25);
+const STOP_LIMIT: Duration = Duration::from_secs(15);
+const ADDRESS: &str = "127.0.0.1:8096";
+const URL: &str = "http://127.0.0.1:8096/";
+const STOP_ENV: &str = "HAMBONE_TRAY_STOP_FILE";
+
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+fn io_error(context: &str) -> String {
+    format!("{context}: {}", std::io::Error::last_os_error())
+}
+fn message(hwnd: HWND, text: &str, flags: u32) -> i32 {
+    let caption = wide("Hambone Media Server");
+    let text = wide(text);
+    unsafe { MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), flags) }
+}
+pub fn show_error(text: &str) {
+    message(null_mut(), text, MB_OK | MB_ICONERROR);
+}
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+fn single_instance() -> Result<Handle, String> {
+    let name = wide("Local\\HamboneMediaServerTray");
+    let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    if mutex.is_null() {
+        return Err(io_error("Could not create companion mutex"));
+    }
+    let result = Handle(mutex);
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Err("The Hambone tray is already running. Check the notification area (including hidden icons).".into());
+    }
+    Ok(result)
+}
+
+fn create_icon() -> (HICON, bool) {
+    // 32-bit opaque BGRA bitmap, teal H and amber play triangle on dark
+    // background. An ordinary application icon is the safe fallback.
+    let mut bgra = [0u8; 32 * 32 * 4];
+    for y in 0usize..32 {
+        for x in 0usize..32 {
+            let is_h = (x >= 5 && x <= 8 && y >= 7 && y <= 24)
+                || (x >= 14 && x <= 17 && y >= 7 && y <= 24)
+                || (x >= 8 && x <= 14 && y >= 14 && y <= 17);
+            let is_play = (21..=28).contains(&x) && y.abs_diff(16) <= 28 - x;
+            let (b, g, r) = if is_h {
+                (184, 225, 45)
+            } else if is_play {
+                (70, 213, 252)
+            } else {
+                (36, 22, 13)
+            };
+            let i = (y * 32 + x) * 4;
+            bgra[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+        }
+    }
+    let mask = [0u8; 32 * 4];
+    unsafe {
+        let icon = CreateIcon(
+            GetModuleHandleW(null()),
+            32,
+            32,
+            1,
+            32,
+            mask.as_ptr(),
+            bgra.as_ptr(),
+        );
+        if !icon.is_null() {
+            (icon, true)
+        } else {
+            (LoadIconW(null_mut(), IDI_APPLICATION), false)
+        }
+    }
+}
+
+/// Closing a job kills this app's managed subprocess tree, including FFmpeg.
+/// A normal user-triggered stop first signals the server and drains; job closure
+/// is the cleanup fallback if the tray crashes or the server is unresponsive.
+struct Managed {
+    child: Child,
+    _job: Handle,
+    stop_marker: Option<PathBuf>,
+}
+impl Managed {
+    fn launch(command: &mut Command, stop_marker: Option<PathBuf>) -> Result<Self, String> {
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job.is_null() {
+            return Err(io_error("Could not create process job"));
+        }
+        let job = Handle(job);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } == 0
+        {
+            return Err(io_error("Could not configure process job"));
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("Could not start process: {e}"))?;
+        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) } == 0 {
+            let reason = io_error("Could not manage child process safely");
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(reason);
+        }
+        Ok(Self {
+            child,
+            _job: job,
+            stop_marker,
+        })
+    }
+    fn signal_stop(&self) -> Result<(), String> {
+        let Some(path) = &self.stop_marker else {
+            return Err("No server stop marker".into());
+        };
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(format!("Could not signal graceful stop: {e}")),
+        }
+    }
+}
+impl Drop for Managed {
+    fn drop(&mut self) {
+        if let Some(p) = &self.stop_marker {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Stopped,
+    Setup,
+    Starting,
+    Running,
+    Stopping,
+    Failed,
+}
+struct Controller {
+    server: PathBuf,
+    data: PathBuf,
+    settings: PathBuf,
+    log: PathBuf,
+    child: Option<Managed>,
+    phase: Phase,
+    status: String,
+    deadline: Option<Instant>,
+    last_health: Instant,
+    exit_requested: bool,
+    fail_after_stop: bool,
+    forced_stop: bool,
+    icon: HICON,
+    own_icon: bool,
+    taskbar_created: u32,
+    added: bool,
+}
+impl Controller {
+    fn new() -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let dir = exe.parent().ok_or("Missing executable folder")?;
+        let data =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?)
+                .join("HamboneMediaServer");
+        fs::create_dir_all(&data)
+            .map_err(|e| format!("Could not create local data folder: {e}"))?;
+        let (icon, own_icon) = create_icon();
+        if icon.is_null() {
+            return Err("Could not create tray icon.".into());
+        }
+        let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+        Ok(Self {
+            server: dir.join("hambone-media-server.exe"),
+            settings: data.join("launcher.json"),
+            log: data.join("tray-server.log"),
+            data,
+            child: None,
+            phase: Phase::Stopped,
+            status: "Stopped".into(),
+            deadline: None,
+            last_health: Instant::now(),
+            exit_requested: false,
+            fail_after_stop: false,
+            forced_stop: false,
+            icon,
+            own_icon,
+            taskbar_created,
+            added: false,
+        })
+    }
+    fn nid(&self, hwnd: HWND) -> NOTIFYICONDATAW {
+        let mut n: NOTIFYICONDATAW = unsafe { zeroed() };
+        n.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        n.hWnd = hwnd;
+        n.uID = ICON_ID;
+        n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        n.uCallbackMessage = CALLBACK;
+        n.hIcon = self.icon;
+        let tip = wide(format!("Hambone: {}", self.status));
+        let len = tip.len().saturating_sub(1).min(n.szTip.len() - 1);
+        n.szTip[..len].copy_from_slice(&tip[..len]);
+        n
+    }
+    fn add_icon(&mut self, hwnd: HWND) -> bool {
+        let n = self.nid(hwnd);
+        self.added = unsafe { Shell_NotifyIconW(NIM_ADD, &n) } != 0;
+        self.added
+    }
+    fn update(&mut self, hwnd: HWND, phase: Phase, status: impl Into<String>) {
+        self.phase = phase;
+        self.status = status.into();
+        if self.added {
+            let n = self.nid(hwnd);
+            unsafe {
+                Shell_NotifyIconW(NIM_MODIFY, &n);
+            }
+        }
+    }
+    fn fail(&mut self, hwnd: HWND, status: impl Into<String>) {
+        let status = status.into();
+        self.update(hwnd, Phase::Failed, status.clone());
+        message(
+            hwnd,
+            &format!("{status}\n\nServer log (private): {}", self.log.display()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+    fn setup(&mut self, hwnd: HWND) {
+        let mut cmd = Command::new(&self.server);
+        cmd.arg("--data-dir")
+            .arg(&self.data)
+            .arg("setup")
+            .creation_flags(CREATE_NEW_CONSOLE);
+        match Managed::launch(&mut cmd, None) {
+            Ok(child) => {
+                self.child = Some(child);
+                self.update(hwnd, Phase::Setup, "Complete setup in the console window");
+            }
+            Err(e) => self.fail(hwnd, e),
+        }
+    }
+    fn start(&mut self, hwnd: HWND, allow_setup: bool) {
+        if self.child.is_some() || self.exit_requested {
+            return;
+        }
+        self.fail_after_stop = false;
+        self.forced_stop = false;
+        if !self.server.is_file() {
+            self.fail(
+                hwnd,
+                "Missing hambone-media-server.exe. Extract the full package.",
+            );
+            return;
+        }
+        // Never take ownership of, shut down, or compete with an existing
+        // server or unrelated process. A successful bind check is advisory;
+        // the child also must independently bind before readiness.
+        if TcpListener::bind(ADDRESS).is_err() {
+            let why = if healthy() {
+                "Another Hambone server is using port 8096. The tray does not own it."
+            } else {
+                "Port 8096 is already in use. Stop the other program and retry."
+            };
+            self.fail(hwnd, why);
+            return;
+        }
+        if !self.settings.is_file() {
+            if allow_setup {
+                self.setup(hwnd);
+            } else {
+                self.fail(hwnd, "Setup did not save launcher.json.");
+            }
+            return;
+        }
+        let settings = match Settings::read(&self.settings).and_then(|s| s.args(&self.data)) {
+            Ok(a) => a,
+            Err(e) => {
+                self.fail(hwnd, e);
+                return;
+            }
+        };
+        // Check the existing local database quietly. Account creation is
+        // delegated only to the visible setup wizard; no passwords are stored.
+        let check = Command::new(&self.server)
+            .arg("--data-dir")
+            .arg(&self.data)
+            .arg("check-admin")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match check {
+            Ok(s) if s.success() => {}
+            Ok(_) if allow_setup => {
+                self.setup(hwnd);
+                return;
+            }
+            Ok(_) => {
+                self.fail(hwnd, "Setup did not create an administrator.");
+                return;
+            }
+            Err(e) => {
+                self.fail(hwnd, format!("Could not check local administrator: {e}"));
+                return;
+            }
+        }
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let marker = self
+            .data
+            .join(format!("tray-stop-{}-{time}.signal", std::process::id()));
+        let stdout = match File::create(&self.log) {
+            Ok(f) => f,
+            Err(e) => {
+                self.fail(hwnd, format!("Could not open local server log: {e}"));
+                return;
+            }
+        };
+        let stderr = match stdout.try_clone() {
+            Ok(f) => f,
+            Err(e) => {
+                self.fail(hwnd, format!("Could not open local server log: {e}"));
+                return;
+            }
+        };
+        let mut command = Command::new(&self.server);
+        command
+            .args(settings)
+            .env(STOP_ENV, &marker)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        match Managed::launch(&mut command, Some(marker)) {
+            Ok(child) => {
+                self.child = Some(child);
+                self.deadline = Some(Instant::now() + START_LIMIT);
+                self.update(hwnd, Phase::Starting, "Starting local server…");
+            }
+            Err(e) => self.fail(hwnd, e),
+        }
+    }
+    fn stop(&mut self, hwnd: HWND) {
+        if self.phase == Phase::Stopping {
+            return;
+        }
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        if self.phase == Phase::Setup {
+            self.forced_stop = true;
+            let _ = child.child.kill();
+            self.deadline = Some(Instant::now() + Duration::from_secs(5));
+        } else if child.signal_stop().is_err() {
+            self.forced_stop = true;
+            let _ = child.child.kill();
+            self.deadline = Some(Instant::now() + Duration::from_secs(5));
+        } else {
+            self.deadline = Some(Instant::now() + STOP_LIMIT);
+        }
+        self.update(hwnd, Phase::Stopping, "Stopping…");
+    }
+    fn request_exit(&mut self, hwnd: HWND) {
+        if self.phase == Phase::Setup
+            && message(
+                hwnd,
+                "Cancel the open setup wizard and exit?",
+                MB_YESNO | MB_ICONQUESTION,
+            ) != IDYES
+        {
+            return;
+        }
+        self.exit_requested = true;
+        if self.child.is_some() {
+            self.stop(hwnd);
+        } else {
+            self.finish(hwnd);
+        }
+    }
+    fn finish(&mut self, hwnd: HWND) {
+        if self.added {
+            let n = self.nid(hwnd);
+            unsafe {
+                Shell_NotifyIconW(NIM_DELETE, &n);
+            }
+            self.added = false;
+        }
+        unsafe {
+            KillTimer(hwnd, TIMER_ID);
+            DestroyWindow(hwnd);
+        }
+    }
+    fn tick(&mut self, hwnd: HWND) {
+        let exit = match self.child.as_mut() {
+            Some(c) => match c.child.try_wait() {
+                Ok(result) => result,
+                Err(e) => {
+                    self.child.take();
+                    self.fail(
+                        hwnd,
+                        format!("Could not determine server process status: {e}"),
+                    );
+                    if self.exit_requested {
+                        self.finish(hwnd);
+                    }
+                    return;
+                }
+            },
+            None => return,
+        };
+        if let Some(result) = exit {
+            let old = self.phase;
+            self.child.take();
+            self.deadline = None;
+            if self.exit_requested {
+                self.finish(hwnd);
+                return;
+            }
+            match old {
+                Phase::Setup if result.success() => {
+                    self.update(hwnd, Phase::Stopped, "Setup complete");
+                    self.start(hwnd, false);
+                }
+                Phase::Setup => {
+                    self.fail(hwnd, "Setup did not complete. Click Start to try again.")
+                }
+                Phase::Stopping if self.fail_after_stop => {
+                    self.fail_after_stop = false;
+                    self.fail(hwnd, "Server startup timed out; inspect local server log.");
+                }
+                Phase::Stopping if self.forced_stop => {
+                    self.update(hwnd, Phase::Stopped, "Stopped (forced)")
+                }
+                Phase::Stopping => self.update(hwnd, Phase::Stopped, "Stopped"),
+                _ => self.fail(
+                    hwnd,
+                    format!("Server exited ({result}); inspect local log."),
+                ),
+            }
+            return;
+        }
+        let now = Instant::now();
+        match self.phase {
+            Phase::Starting if healthy() => {
+                self.deadline = None;
+                self.last_health = now;
+                self.update(hwnd, Phase::Running, "Running at localhost:8096");
+            }
+            Phase::Starting if self.deadline.is_some_and(|d| now >= d) => {
+                self.fail_after_stop = true;
+                self.stop(hwnd);
+            }
+            Phase::Running
+                if now.saturating_duration_since(self.last_health) >= Duration::from_secs(3) =>
+            {
+                self.last_health = now;
+                let status = if healthy() {
+                    "Running at localhost:8096"
+                } else {
+                    "Running, health check not responding"
+                };
+                if self.status != status {
+                    self.update(hwnd, Phase::Running, status);
+                }
+            }
+            Phase::Stopping if self.deadline.is_some_and(|d| now >= d) => {
+                // A long stream may prevent drain. Request a force stop,
+                // then poll actual child exit before closing its job.
+                if !self.forced_stop {
+                    self.forced_stop = true;
+                    if let Some(child) = self.child.as_mut() {
+                        let _ = child.child.kill();
+                    }
+                    self.deadline = Some(now + Duration::from_secs(5));
+                    self.update(hwnd, Phase::Stopping, "Force-stopping after drain timeout…");
+                    return;
+                }
+                // Last-resort job closure ensures only the owned process tree
+                // is terminated even if process status cannot be observed.
+                self.child.take();
+                self.deadline = None;
+                if self.exit_requested {
+                    self.finish(hwnd);
+                } else if self.fail_after_stop {
+                    self.fail_after_stop = false;
+                    self.fail(
+                        hwnd,
+                        "Server startup timed out and was stopped; inspect local server log.",
+                    );
+                } else {
+                    self.update(
+                        hwnd,
+                        Phase::Stopped,
+                        "Managed job closed after stop timeout",
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    fn open(&self, hwnd: HWND) {
+        if !healthy() {
+            message(
+                hwnd,
+                "The local server is not ready. Use Start or Status first.",
+                MB_OK | MB_ICONINFORMATION,
+            );
+            return;
+        }
+        let verb = wide("open");
+        let url = wide(URL);
+        let result = unsafe {
+            ShellExecuteW(
+                hwnd,
+                verb.as_ptr(),
+                url.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            message(
+                hwnd,
+                "Could not open the default browser.",
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    fn show_status(&self, hwnd: HWND) {
+        message(hwnd,&format!("{}\n\nLocal dashboard: {URL}\n\nLocal settings: {}\nLocal server log: {}\n\nThe tray only controls the server it starts.",self.status,self.settings.display(),self.log.display()),MB_OK|MB_ICONINFORMATION);
+    }
+    fn menu(&mut self, hwnd: HWND) {
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return;
+        }
+        fn append(menu: HMENU, id: usize, label: &str, enabled: bool) {
+            unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED },
+                    id,
+                    wide(label).as_ptr(),
+                );
+            }
+        }
+        append(menu, ID_OPEN, "Open Dashboard", true);
+        unsafe {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
+        append(
+            menu,
+            ID_START,
+            "Start Server",
+            self.child.is_none() && !self.exit_requested,
+        );
+        append(
+            menu,
+            ID_STOP,
+            "Stop Server",
+            matches!(self.phase, Phase::Starting | Phase::Running) && !self.exit_requested,
+        );
+        append(menu, ID_STATUS, "Status / Local Log Location", true);
+        unsafe {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
+        append(menu, ID_EXIT, "Exit (stop server)", !self.exit_requested);
+        let mut point: POINT = unsafe { zeroed() };
+        unsafe {
+            GetCursorPos(&mut point);
+            SetForegroundWindow(hwnd);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                point.x,
+                point.y,
+                0,
+                hwnd,
+                null(),
+            ) as usize;
+            DestroyMenu(menu);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            match command {
+                ID_OPEN => self.open(hwnd),
+                ID_START => self.start(hwnd, true),
+                ID_STOP => self.stop(hwnd),
+                ID_STATUS => self.show_status(hwnd),
+                ID_EXIT => self.request_exit(hwnd),
+                _ => {}
+            }
+        }
+    }
+}
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.child.take();
+        if self.own_icon {
+            unsafe {
+                DestroyIcon(self.icon);
+            }
+        }
+    }
+}
+
+fn healthy() -> bool {
+    let addr: SocketAddr = ADDRESS.parse().expect("constant loopback address");
+    let Ok(mut tcp) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
+        return false;
+    };
+    if tcp
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .is_err()
+        || tcp
+            .set_write_timeout(Some(Duration::from_millis(100)))
+            .is_err()
+    {
+        return false;
+    }
+    if tcp
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:8096\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 1024];
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        if Instant::now() > deadline || data.len() > 8192 {
+            return false;
+        }
+        match tcp.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => data.extend_from_slice(&buffer[..n]),
+            Err(_) => return false,
+        }
+    }
+    let Ok(response) = std::str::from_utf8(&data) else {
+        return false;
+    };
+    let Some((head, body)) = response.split_once("\r\n\r\n") else {
+        return false;
+    };
+    head.starts_with("HTTP/1.1 200 ")
+        && serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|v| v["name"] == "Hambone Media Server")
+}
+
+// UI state lives exclusively on the message-loop thread. RefCell::try_borrow_mut
+// avoids aliased mutable references during re-entrant native modal menus/dialogs.
+thread_local! {static CONTROLLER:RefCell<Option<Controller>>=const{RefCell::new(None)};}
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_DESTROY {
+        PostQuitMessage(0);
+        return 0;
+    }
+    if msg == WM_QUERYENDSESSION {
+        return 1;
+    }
+    let handled = CONTROLLER.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return msg == WM_CLOSE;
+        };
+        let Some(c) = borrow.as_mut() else {
+            return false;
+        };
+        if msg == WM_TIMER && w == TIMER_ID {
+            c.tick(hwnd);
+            true
+        } else if msg == CALLBACK {
+            match l as u32 {
+                WM_RBUTTONUP => c.menu(hwnd),
+                WM_LBUTTONDBLCLK => c.open(hwnd),
+                _ => {}
+            }
+            true
+        } else if msg == WM_CLOSE {
+            c.request_exit(hwnd);
+            true
+        } else if c.taskbar_created != 0 && msg == c.taskbar_created {
+            c.add_icon(hwnd);
+            true
+        } else {
+            false
+        }
+    });
+    if handled {
+        0
+    } else {
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let _mutex = single_instance()?;
+    let controller = Controller::new()?;
+    let class = wide("HamboneMediaTrayWindow");
+    let hinstance = unsafe { GetModuleHandleW(null()) };
+    let mut wc: WNDCLASSW = unsafe { zeroed() };
+    wc.lpfnWndProc = Some(wndproc);
+    wc.hInstance = hinstance;
+    wc.hIcon = controller.icon;
+    wc.lpszClassName = class.as_ptr();
+    if unsafe { RegisterClassW(&wc) } == 0 {
+        return Err(io_error("Could not register tray window"));
+    }
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            wide("Hambone Media Tray").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            hinstance,
+            null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err(io_error("Could not create tray window"));
+    }
+    CONTROLLER.with(|cell| {
+        *cell.borrow_mut() = Some(controller);
+    });
+    let added = CONTROLLER.with(|cell| cell.borrow_mut().as_mut().unwrap().add_icon(hwnd));
+    if !added {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        CONTROLLER.with(|cell| {
+            cell.borrow_mut().take();
+        });
+        return Err(
+            "Could not add the notification icon. Make sure the Windows taskbar is running.".into(),
+        );
+    }
+    if unsafe { SetTimer(hwnd, TIMER_ID, 500, None) } == 0 {
+        CONTROLLER.with(|cell| cell.borrow_mut().as_mut().unwrap().finish(hwnd));
+        CONTROLLER.with(|cell| {
+            cell.borrow_mut().take();
+        });
+        return Err(io_error("Could not start tray status timer"));
+    }
+    CONTROLLER.with(|cell| cell.borrow_mut().as_mut().unwrap().start(hwnd, true));
+    let mut msg: MSG = unsafe { zeroed() };
+    let result = loop {
+        let n = unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) };
+        if n == -1 {
+            break Err(io_error("Tray message loop failed"));
+        }
+        if n == 0 {
+            break Ok(());
+        }
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    };
+    CONTROLLER.with(|cell| {
+        cell.borrow_mut().take();
+    });
+    result
+}

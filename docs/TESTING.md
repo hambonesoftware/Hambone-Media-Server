@@ -1,6 +1,6 @@
 # Verification
 
-## Native 0.3 development build
+## Native 0.4 development build
 
 Verified on Linux using synthetic media and disposable accounts, not the
 owner's PC or media:
@@ -36,6 +36,13 @@ owner's PC or media:
   Windows install/launcher, LAN client and iOS acceptance are not verified.
   TV/DVR and iOS PWA excluded.
 
+- Native first-run setup smoke creates an administrator via hidden password
+  prompt, saves private launcher settings and preserves them on repeat.
+- Tray's native Windows crate cross-target type-check and config parser test
+  are part of verification; the actual local marker shutdown smoke checks
+  normal server termination. Real Windows desktop icon/menu is not visually
+  tested on the operator's PC. Windows Actions must build both executables.
+
 ## Repeat locally
 
 ```sh
@@ -44,6 +51,8 @@ HAMBONE_TEST_FFMPEG=/usr/bin/ffmpeg cargo test --locked --all-targets
 cargo build --locked
 python tests/http_smoke.py
 python tests/tls_smoke.py
+python tests/setup_smoke.py
+python tests/tray_stop_smoke.py
 node --check web/app.js
 ```
 

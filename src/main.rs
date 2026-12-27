@@ -6,6 +6,7 @@ mod nfo;
 mod ops;
 mod probe;
 mod security;
+mod setup;
 mod sidecars;
 mod transcode;
 use anyhow::{anyhow, bail, Context};
@@ -65,6 +66,8 @@ enum Command {
         #[arg(long)]
         admin: bool,
     },
+    /// Interactive first-run setup for the native Windows tray launcher.
+    Setup,
     /// Check whether at least one local administrator exists.
     CheckAdmin,
     /// Reset a local account password and revoke all its sessions (local operator only).
@@ -779,6 +782,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Restore { .. } => unreachable!(),
+        Command::Setup => setup::run(&mut conn, &cli.data_dir),
         Command::CheckAdmin => {
             let admins: i64 =
                 conn.query_row("SELECT COUNT(*) FROM users WHERE admin=1", [], |r| r.get(0))?;
