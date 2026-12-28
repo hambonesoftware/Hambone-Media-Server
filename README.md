@@ -13,10 +13,13 @@ single native program contains the Rust engine, Windows tray controller,
 local dashboard and mobile PWA. No separate engine EXE or PowerShell setup
 is required for normal use.
 
-First-run Settings lets you browse to your existing media folder, enter a
-local administrator username/password, optionally choose trusted FFmpeg and
-FFprobe executables, select an encoder, port and scan interval. **Save &
-start** launches the server. The tray icon stays near the Windows clock
+First-run Settings opens a simple native form. Confirm or browse to your
+media folder and choose a local password. The default username is admin;
+CPU encoding, local port 8096 (with automatic collision fallback), and a
+15-minute scan schedule are preselected. Your standard Videos folder is
+suggested if present and paired trusted local FFmpeg/FFprobe installations
+are detected when possible. **Advanced settings** exposes all optional
+controls. **Save & start** launches the server and begins indexing. The tray icon stays near the Windows clock
 (check hidden icons). Right-click to open the dashboard, stop/start,
 configure Settings, add another library folder, back up the database, view mobile access details or exit. Settings and local
 database remain in `%LOCALAPPDATA%\HamboneMediaServer`; back up and exit old

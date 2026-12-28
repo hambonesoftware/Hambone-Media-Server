@@ -18,6 +18,7 @@ use windows_sys::Win32::{
         GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
     },
     Networking::WinSock::{AF_INET, SOCKADDR_IN},
+    Storage::FileSystem::GetDriveTypeW,
     System::{
         Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED},
         DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
@@ -32,8 +33,8 @@ use windows_sys::Win32::{
         Controls::BST_CHECKED,
         Input::KeyboardAndMouse::{EnableWindow, SetFocus},
         Shell::{
-            SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-            BROWSEINFOW,
+            FOLDERID_Videos, SHBrowseForFolderW, SHGetKnownFolderPath, SHGetPathFromIDListW,
+            ShellExecuteW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
         },
         WindowsAndMessaging::*,
     },
@@ -57,6 +58,203 @@ const IP: i32 = 23;
 const REGEN: i32 = 24;
 const SAVE: i32 = 25;
 const CANCEL: i32 = 26;
+const ADVANCED: i32 = 27;
+const SUMMARY: i32 = 28;
+const CLEAR_TOOLS: i32 = 29;
+const GET_TOOLS: i32 = 30;
+const ADV_LABELS: [i32; 6] = [101, 102, 103, 104, 105, 106];
+const ADV_CONTROLS: [i32; 11] = [
+    USER,
+    FFMPEG,
+    FF_BROWSE,
+    FFPROBE,
+    FP_BROWSE,
+    ENCODER,
+    PORT,
+    SCAN,
+    REGEN,
+    CLEAR_TOOLS,
+    GET_TOOLS,
+];
+
+/// Read only the standard Windows Videos known folder, respecting user relocation.
+fn standard_videos() -> Option<PathBuf> {
+    unsafe {
+        let mut p = null_mut();
+        if SHGetKnownFolderPath(&FOLDERID_Videos, 0, null_mut(), &mut p) < 0 || p.is_null() {
+            return None;
+        }
+        let mut n = 0usize;
+        while n < 32767 && *p.add(n) != 0 {
+            n += 1;
+        }
+        let result = String::from_utf16(std::slice::from_raw_parts(p, n))
+            .ok()
+            .map(PathBuf::from);
+        CoTaskMemFree(p.cast());
+        result.filter(|p| p.is_absolute() && p.is_dir())
+    }
+}
+fn local_absolute(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    if !p.is_absolute() {
+        return false;
+    }
+    let letter = match p.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    // Exclude UNC/mapped network/removable drives before opening any files.
+    let root = wide(format!("{}:\\", letter as char));
+    unsafe {
+        GetDriveTypeW(root.as_ptr()) == 3 /* DRIVE_FIXED */
+    }
+}
+fn safe_tool_path(p: &Path) -> bool {
+    local_absolute(p)
+        && !p.components().any(|part| {
+            let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
+            matches!(
+                name.as_str(),
+                "downloads" | "temp" | "tmp" | "temporary internet files" | "inetcache"
+            )
+        })
+}
+/// Detect an existing paired installation, never execute it. Ignore relative,
+/// network and working-directory PATH entries. Show resulting paths in Advanced.
+fn detect_tools() -> Option<(PathBuf, PathBuf)> {
+    let mut dirs = Vec::new();
+    for (var, tail) in [
+        ("ProgramFiles", r"ffmpeg\bin"),
+        ("ProgramFiles(x86)", r"ffmpeg\bin"),
+        ("LOCALAPPDATA", r"ffmpeg\bin"),
+        ("LOCALAPPDATA", r"Microsoft\WinGet\Links"),
+        ("USERPROFILE", r"scoop\apps\ffmpeg\current\bin"),
+        ("SystemDrive", r"\ffmpeg\bin"),
+    ] {
+        if let Some(base) = std::env::var_os(var) {
+            let mut p = PathBuf::from(base);
+            if var == "SystemDrive" {
+                p = PathBuf::from(format!("{}{}", p.display(), tail));
+            } else {
+                p.push(tail);
+            }
+            dirs.push(p);
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    let cwd = std::env::current_dir()
+        .ok()
+        .filter(|p| local_absolute(p))
+        .and_then(|p| p.canonicalize().ok());
+    for dir in dirs {
+        if !safe_tool_path(&dir) {
+            continue;
+        }
+        let Ok(dir) = dir.canonicalize() else {
+            continue;
+        };
+        if !safe_tool_path(&dir) || cwd.as_ref() == Some(&dir) {
+            continue;
+        }
+        let pair = (dir.join("ffmpeg.exe"), dir.join("ffprobe.exe"));
+        let (Ok(ff), Ok(fp)) = (pair.0.canonicalize(), pair.1.canonicalize()) else {
+            continue;
+        };
+        if safe_tool_path(&ff)
+            && safe_tool_path(&fp)
+            && ff.parent() == fp.parent()
+            && ff.parent() != cwd.as_deref()
+            && fp.parent() != cwd.as_deref()
+            && ff.is_file()
+            && fp.is_file()
+            && ff
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("ffmpeg.exe"))
+            && fp
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("ffprobe.exe"))
+        {
+            return Some((ff, fp));
+        }
+    }
+    None
+}
+fn update_summary(hwnd: HWND, admin_exists: bool) {
+    let user = if admin_exists {
+        "existing admin".to_owned()
+    } else {
+        text(hwnd, USER)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| "admin".into())
+    };
+    let port = text(hwnd, PORT).map(|s| s.to_string()).unwrap_or_default();
+    let scan = text(hwnd, SCAN).map(|s| s.to_string()).unwrap_or_default();
+    let encoder = unsafe { SendMessageW(get(hwnd, ENCODER), CB_GETCURSEL, 0, 0) };
+    let encoder = ["CPU", "NVIDIA", "Intel", "AMD"]
+        .get(encoder as usize)
+        .unwrap_or(&"CPU");
+    let tools = match (
+        path(hwnd, FFMPEG).ok().flatten(),
+        path(hwnd, FFPROBE).ok().flatten(),
+    ) {
+        (Some(_), Some(_)) => "FFmpeg and FFprobe found/configured",
+        (None, None) => "Optional conversion tools not configured (direct playback still works)",
+        _ => "One optional conversion tool configured",
+    };
+    let fallback = if checked(hwnd, LAN) {
+        ""
+    } else {
+        " (auto if busy)"
+    };
+    set(hwnd,SUMMARY,format!("Account: {user}   |   Port: {port}{fallback}   |   Auto-scan: {scan} min   |   {encoder} encoder\r\n{tools}. Open Advanced to review/change."));
+}
+fn set_advanced(hwnd: HWND, show: bool) {
+    unsafe {
+        for id in ADV_LABELS.into_iter().chain(ADV_CONTROLS) {
+            ShowWindow(get(hwnd, id), if show { SW_SHOW } else { SW_HIDE });
+        }
+        let width = 740;
+        let height = if show { 720 } else { 455 };
+        let bottom = if show { 625 } else { 365 };
+        for (id, x, w) in [(SAVE, 460, 140), (CANCEL, 610, 100)] {
+            SetWindowPos(get(hwnd, id), null_mut(), x, bottom, w, 27, SWP_NOZORDER);
+        }
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0),
+            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+            width,
+            height,
+            SWP_NOZORDER,
+        );
+        SetWindowTextW(
+            get(hwnd, ADVANCED),
+            wide(if show {
+                "Hide advanced settings"
+            } else {
+                "Advanced settings…"
+            })
+            .as_ptr(),
+        );
+    }
+    UI.with(|cell| {
+        if let Ok(mut state) = cell.try_borrow_mut() {
+            if let Some(w) = state.as_mut() {
+                w.advanced = show;
+                update_summary(hwnd, w.admin_exists);
+            }
+        }
+    });
+}
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
@@ -233,6 +431,7 @@ struct Wizard {
     old: Option<GuiSettings>,
     admin_exists: bool,
     result: bool,
+    advanced: bool,
 }
 thread_local! {static UI:RefCell<Option<Wizard>>=const{RefCell::new(None)};}
 fn toggle_network(hwnd: HWND) {
@@ -288,6 +487,9 @@ fn private_addresses() -> Vec<Ipv4Addr> {
     vec![]
 }
 fn fill(hwnd: HWND, w: &Wizard) {
+    if !w.admin_exists {
+        set(hwnd, USER, "admin");
+    }
     let ips = private_addresses();
     for ip in &ips {
         unsafe {
@@ -329,8 +531,15 @@ fn fill(hwnd: HWND, w: &Wizard) {
         }
     } else {
         set(hwnd, PORT, "8096");
-        set(hwnd, SCAN, "0");
+        set(hwnd, SCAN, "15");
         set(hwnd, USER, "admin");
+        if let Some(videos) = standard_videos() {
+            set(hwnd, MEDIA, videos);
+        }
+        if let Some((ff, fp)) = detect_tools() {
+            set(hwnd, FFMPEG, ff);
+            set(hwnd, FFPROBE, fp);
+        }
     }
     if w.admin_exists {
         for id in [USER, PASS, CONFIRM] {
@@ -340,6 +549,7 @@ fn fill(hwnd: HWND, w: &Wizard) {
         }
     }
     toggle_network(hwnd);
+    update_summary(hwnd, w.admin_exists);
 }
 fn save(hwnd: HWND, w: &Wizard) -> Result<(), String> {
     let media = path(hwnd, MEDIA)?.ok_or("Choose your existing primary media folder.")?;
@@ -462,7 +672,66 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         set(hwnd, FFPROBE, p);
                     }
                 }
-                LAN => toggle_network(hwnd),
+                LAN => {
+                    toggle_network(hwnd);
+                    UI.with(|cell| {
+                        if let Ok(state) = cell.try_borrow() {
+                            if let Some(w) = state.as_ref() {
+                                if w.old.is_none() {
+                                    let port =
+                                        text(hwnd, PORT).map(|s| s.to_string()).unwrap_or_default();
+                                    if checked(hwnd, LAN) && port == "8096" {
+                                        set(hwnd, PORT, "8443");
+                                    } else if !checked(hwnd, LAN) && port == "8443" {
+                                        set(hwnd, PORT, "8096");
+                                    }
+                                }
+                                update_summary(hwnd, w.admin_exists);
+                            }
+                        }
+                    });
+                }
+                ADVANCED => {
+                    let show = UI.with(|cell| {
+                        cell.try_borrow()
+                            .ok()
+                            .and_then(|w| w.as_ref().map(|v| !v.advanced))
+                            .unwrap_or(false)
+                    });
+                    set_advanced(hwnd, show);
+                }
+                GET_TOOLS => {
+                    let verb = wide("open");
+                    let url = wide("https://ffmpeg.org/download.html");
+                    if ShellExecuteW(
+                        hwnd,
+                        verb.as_ptr(),
+                        url.as_ptr(),
+                        null(),
+                        null(),
+                        SW_SHOWNORMAL,
+                    ) as isize
+                        <= 32
+                    {
+                        message(
+                            hwnd,
+                            "Could not open FFmpeg download information in your browser.",
+                            MB_OK | MB_ICONWARNING,
+                        );
+                    }
+                }
+                CLEAR_TOOLS => {
+                    set(hwnd, FFMPEG, "");
+                    set(hwnd, FFPROBE, "");
+                    SendMessageW(get(hwnd, ENCODER), CB_SETCURSEL, 0, 0);
+                    UI.with(|cell| {
+                        if let Ok(state) = cell.try_borrow() {
+                            if let Some(w) = state.as_ref() {
+                                update_summary(hwnd, w.admin_exists);
+                            }
+                        }
+                    });
+                }
                 CANCEL => {
                     set(hwnd, PASS, "");
                     set(hwnd, CONFIRM, "");
@@ -507,7 +776,7 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
         wc.hbrBackground = (COLOR_WINDOW + 1) as _;
         RegisterClassW(&wc); // existing class registration is harmless
         let width = 740;
-        let height = 650;
+        let height = 455;
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             class.as_ptr(),
@@ -531,14 +800,19 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
                 old,
                 admin_exists,
                 result: false,
+                advanced: false,
             })
         });
-        label(
+        control(
             hwnd,
-            "Set up your private media server. Files and accounts stay on this PC.",
+            "STATIC",
+            "Welcome to Hambone — choose media, set a local password, and start.",
+            0,
             20,
             16,
             680,
+            25,
+            0,
         );
         label(hwnd, "Primary media folder", 20, 54, 180);
         edit(hwnd, MEDIA, 205, 52, 390, 0);
@@ -546,34 +820,100 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
         label(
             hwnd,
             if admin_exists {
-                "Administrator already configured"
+                "Administrator already configured; password not required"
             } else {
-                "Create first local administrator"
+                "Create your local administrator password (username defaults to admin)"
             },
             20,
             91,
             680,
         );
-        label(hwnd, "Username", 20, 127, 180);
-        edit(hwnd, USER, 205, 125, 500, 0);
-        label(hwnd, "Password (12+ bytes)", 20, 162, 180);
-        edit(hwnd, PASS, 205, 160, 500, ES_PASSWORD as u32);
-        label(hwnd, "Confirm password", 20, 197, 180);
-        edit(hwnd, CONFIRM, 205, 195, 500, ES_PASSWORD as u32);
-        label(hwnd, "FFmpeg (optional)", 20, 238, 180);
-        edit(hwnd, FFMPEG, 205, 236, 390, 0);
-        button(hwnd, "Browse…", FF_BROWSE, 605, 235, 100);
-        label(hwnd, "FFprobe (optional)", 20, 273, 180);
-        edit(hwnd, FFPROBE, 205, 271, 390, 0);
-        button(hwnd, "Browse…", FP_BROWSE, 605, 270, 100);
-        label(hwnd, "Encoder", 20, 308, 180);
+        label(hwnd, "Password (12+ bytes)", 20, 127, 180);
+        edit(hwnd, PASS, 205, 125, 500, ES_PASSWORD as u32);
+        label(hwnd, "Confirm password", 20, 162, 180);
+        edit(hwnd, CONFIRM, 205, 160, 500, ES_PASSWORD as u32);
+        control(hwnd, "STATIC", "", SUMMARY, 20, 200, 685, 45, 0);
+        control(
+            hwnd,
+            "BUTTON",
+            "Optional: enable private HTTPS for iPhone / home network",
+            LAN,
+            20,
+            252,
+            680,
+            28,
+            WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+        );
+        label(hwnd, "PC private IPv4 (select/type)", 20, 288, 180);
+        control(
+            hwnd,
+            "COMBOBOX",
+            "",
+            IP,
+            205,
+            286,
+            500,
+            150,
+            WS_TABSTOP | CBS_DROPDOWN as u32 | WS_VSCROLL,
+        );
+        label(
+            hwnd,
+            "Local only by default. Enabling HTTPS requires trusting your public certificate.",
+            20,
+            322,
+            680,
+        );
+        button(hwnd, "Advanced settings…", ADVANCED, 20, 365, 195);
+        button(hwnd, "Save & start", SAVE, 460, 365, 140);
+        button(hwnd, "Cancel", CANCEL, 610, 365, 100);
+
+        // Advanced controls retain their original IDs; collapsed on first run.
+        control(
+            hwnd,
+            "STATIC",
+            "Username (new accounts only)",
+            101,
+            20,
+            411,
+            180,
+            25,
+            0,
+        );
+        edit(hwnd, USER, 205, 409, 500, 0);
+        control(
+            hwnd,
+            "STATIC",
+            "FFmpeg (optional)",
+            102,
+            20,
+            446,
+            180,
+            25,
+            0,
+        );
+        edit(hwnd, FFMPEG, 205, 444, 390, 0);
+        button(hwnd, "Browse…", FF_BROWSE, 605, 443, 100);
+        control(
+            hwnd,
+            "STATIC",
+            "FFprobe (optional)",
+            103,
+            20,
+            481,
+            180,
+            25,
+            0,
+        );
+        edit(hwnd, FFPROBE, 205, 479, 390, 0);
+        button(hwnd, "Browse…", FP_BROWSE, 605, 478, 100);
+        control(hwnd, "STATIC", "Encoder", 104, 20, 516, 180, 25, 0);
         let combo = control(
             hwnd,
             "COMBOBOX",
             "",
             ENCODER,
             205,
-            305,
+            513,
             250,
             150,
             WS_TABSTOP | CBS_DROPDOWNLIST as u32 | WS_VSCROLL,
@@ -582,69 +922,50 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
             SendMessageW(combo, CB_ADDSTRING, 0, wide(option).as_ptr() as isize);
         }
         SendMessageW(combo, CB_SETCURSEL, 0, 0);
-        label(hwnd, "Port", 20, 343, 180);
-        edit(hwnd, PORT, 205, 341, 130, ES_NUMBER as u32);
-        label(hwnd, "Auto-scan minutes (0 = off)", 355, 343, 250);
-        edit(hwnd, SCAN, 605, 341, 100, ES_NUMBER as u32);
+        button(hwnd, "Clear tools", CLEAR_TOOLS, 475, 512, 110);
+        button(hwnd, "Get FFmpeg…", GET_TOOLS, 590, 512, 115);
+        control(hwnd, "STATIC", "Port", 105, 20, 551, 180, 25, 0);
+        edit(hwnd, PORT, 205, 549, 130, ES_NUMBER as u32);
         control(
             hwnd,
-            "BUTTON",
-            "Enable private home-network HTTPS (optional)",
-            LAN,
-            20,
-            382,
-            680,
-            28,
-            WS_TABSTOP | BS_AUTOCHECKBOX as u32,
+            "STATIC",
+            "Auto-scan minutes (0 = off)",
+            106,
+            355,
+            551,
+            250,
+            25,
+            0,
         );
-        label(hwnd, "PC private IPv4 (select/type)", 20, 420, 180);
-        control(
-            hwnd,
-            "COMBOBOX",
-            "",
-            IP,
-            205,
-            418,
-            500,
-            150,
-            WS_TABSTOP | CBS_DROPDOWN as u32 | WS_VSCROLL,
-        );
+        edit(hwnd, SCAN, 605, 549, 100, ES_NUMBER as u32);
         control(
             hwnd,
             "BUTTON",
             "Renew / generate new iPhone trust certificate",
             REGEN,
-            205,
-            454,
-            500,
+            20,
+            586,
+            680,
             25,
             WS_TABSTOP | BS_AUTOCHECKBOX as u32,
         );
-        label(
-            hwnd,
-            "Local only is the default. HTTPS does not open firewall or router ports.",
-            20,
-            492,
-            680,
-        );
-        label(
-            hwnd,
-            "Existing databases keep their primary folder and administrator account.",
-            20,
-            520,
-            680,
-        );
-        button(hwnd, "Save & start", SAVE, 460, 558, 140);
-        button(hwnd, "Cancel", CANCEL, 610, 558, 100);
         UI.with(|cell| {
             if let Some(w) = cell.borrow().as_ref() {
                 fill(hwnd, w);
             }
         });
+        set_advanced(hwnd, false);
         EnableWindow(parent, 0);
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        SetFocus(get(hwnd, MEDIA));
+        SetFocus(get(
+            hwnd,
+            if !admin_exists && path(hwnd, MEDIA).ok().flatten().is_some() {
+                PASS
+            } else {
+                MEDIA
+            },
+        ));
         let mut msg: MSG = zeroed();
         while IsWindow(hwnd) != 0 {
             let n = GetMessageW(&mut msg, null_mut(), 0, 0);

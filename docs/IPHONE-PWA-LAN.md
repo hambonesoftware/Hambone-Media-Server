@@ -5,8 +5,9 @@ launcher ([Hambone Media Client](https://hambonesoftware.github.io/Hambone-Media
 is an installable preview/connection page. The full PWA lives on your own
 trusted HTTPS server so login sessions and media stay private.
 
-1. Start HMS.exe on the PC and finish the native settings form, including a
-   media folder and local account. If upgrading, first exit the previous tray
+1. Start HMS.exe on the PC, confirm/browse your media folder, and choose a
+   password. Safe defaults (admin username, automatic first scan, local mode)
+   are prefilled; Advanced settings are optional. If upgrading, first exit the previous tray
    and back up its local database.
 2. Find the Hambone tray icon. Stop the server, choose **Settings**, and
    enable private HTTPS. Choose your PC's private IPv4 address from the
