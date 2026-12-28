@@ -80,6 +80,21 @@
         "id": "groups_http",
         "kind": "python",
         "path": "tests/groups_http_smoke.py"
+      },
+      {
+        "id": "incremental_hls",
+        "kind": "python",
+        "path": "tests/incremental_hls_smoke.py",
+        "pass_prefixes": [
+          "first decoded 720p segment",
+          "explicit seek/quality/audio switch",
+          "source identity invalidates cached segments"
+        ]
+      },
+      {
+        "id": "catalog_performance",
+        "kind": "python",
+        "path": "tests/performance_smoke.py"
       }
     ],
     "windows": [
@@ -114,6 +129,11 @@
         "id": "mobile_browser",
         "kind": "python",
         "path": "tests/pwa_browser_smoke.py"
+      },
+      {
+        "id": "visual_evidence",
+        "kind": "python",
+        "path": "tests/visual_evidence_smoke.py"
       }
     ]
   },
@@ -222,9 +242,10 @@
       "evidence": [
         "mobile_browser",
         "rust_linux",
-        "groups_http"
+        "groups_http",
+        "catalog_performance"
       ],
-      "remaining": "Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing."
+      "remaining": "Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing. 512-file real fixture measures scan/pagination/group timing and add/remove/change stable IDs; integrated CI and browser timings still required."
     },
     {
       "id": "metadata_local",
@@ -275,7 +296,8 @@
       "state": "gap",
       "evidence": [
         "desktop_browser",
-        "mobile_browser"
+        "mobile_browser",
+        "visual_evidence"
       ],
       "remaining": "Review generated fixture screenshots and add keyboard/focus/touch, loading, error and empty states at critical widths."
     },
@@ -324,9 +346,10 @@
       "state": "gap",
       "evidence": [
         "rust_linux",
-        "http"
+        "http",
+        "incremental_hls"
       ],
-      "remaining": "Start a validated playable stream before entire long fixture completes, preserve cancellation, seeks and fallback; measure."
+      "remaining": "Backend actual test: first decoded 720p segment while longer fixture still encoding. Require end-to-end browser controls and integrated validation."
     },
     {
       "id": "captions",
@@ -406,9 +429,10 @@
       "state": "gap",
       "evidence": [
         "desktop_browser",
-        "mobile_browser"
+        "mobile_browser",
+        "catalog_performance"
       ],
-      "remaining": "Add reproducible benchmark evidence without arbitrary claims on real hardware."
+      "remaining": "Add reproducible benchmark evidence without arbitrary claims on real hardware. 512-file real fixture measures scan/pagination/group timing and add/remove/change stable IDs; integrated CI and browser timings still required."
     },
     {
       "id": "installation_pwa",

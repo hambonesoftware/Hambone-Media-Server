@@ -70,3 +70,5 @@ footer{color:#9ba6b7}.fine{color:#aab3c1}
 
 #group-links{display:grid;gap:4px}#group-navigation{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;background:#171b24;border:1px solid #343b4a;border-radius:12px;padding:12px;margin-top:1rem}#group-navigation h2{flex:1 1 145px}#group-navigation label{margin:0;min-width:130px}#group-navigation button{min-height:44px}.group-card .poster-frame{aspect-ratio:1/1}.group-card .poster{object-position:center 32%}
 @media(max-width:760px){#group-links{display:flex;gap:3px;flex:0 0 auto}#group-navigation{gap:.5rem}}
+
+#fast-controls{border:1px solid #343b4a;border-radius:12px;padding:1rem;margin:.8rem 0;background:#171b24}#fast-controls h3{font-size:1.05rem}#fast-controls p{font-size:.8rem;color:#aab3c1;line-height:1.5}#fast-controls label{display:block;max-width:320px;margin:.7rem 0}#fast-controls input,#fast-controls select{margin-top:.25rem;min-height:44px}#fast-controls button{min-height:44px}#fast-note:empty{display:none}

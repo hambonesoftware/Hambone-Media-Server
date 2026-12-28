@@ -98,6 +98,7 @@ jobs:
         env:
           HMS_VISUAL_DIR: ${{ github.workspace }}/evidence/visuals
           HMS_GROUPS_REQUIRED: "1"
+          HMS_INCREMENTAL_REQUIRED: "1"
         run: python3 tests/flagship_gate.py run browser --report evidence/report.json
       - uses: actions/upload-artifact@v4
         if: always()

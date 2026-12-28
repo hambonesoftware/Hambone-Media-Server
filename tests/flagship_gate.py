@@ -66,7 +66,10 @@ def read_manifest():
             raise ValueError(f"Covered feature {fid} lacks evidence")
         if state != "covered" and not feature.get("remaining"):
             raise ValueError(f"Missing explanation for {fid}")
-    return obj, hashlib.sha256(raw).hexdigest()
+    # Windows Git can normalize LF to CRLF. Hash the validated semantic JSON
+    # rather than checkout line endings, while still checking the exact commit.
+    canonical=json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+    return obj, hashlib.sha256(canonical).hexdigest()
 
 def classify(spec: dict, status: int, output: str) -> tuple[bool, str]:
     if status:
@@ -75,6 +78,11 @@ def classify(spec: dict, status: int, output: str) -> tuple[bool, str]:
         if re.search(r"(?im)^\s*SKIP\b", output):
             return False, "required test skipped"
         passes = re.findall(r"(?m)^PASS: (.+)$", output)
+        prefixes = spec.get("pass_prefixes")
+        if prefixes:
+            if len(passes)!=len(prefixes) or any(not text.startswith(prefix) for text,prefix in zip(passes,prefixes)):
+                return False, "required PASS checkpoints missing or reordered"
+            return True, "; ".join(passes)
         if len(passes) != 1:
             return False, "expected a concrete PASS result"
         return True, passes[0]

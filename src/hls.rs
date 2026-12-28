@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tempfile::TempDir;
 use tokio::{
@@ -150,6 +150,7 @@ const PROFILES: [Profile; 3] = [Profile::Low, Profile::High, Profile::FullHd];
 struct Variant {
     playlist: String,
     segments: HashSet<String>,
+    segment_identity: HashMap<String, (u64, SystemTime)>,
     durations: Vec<f64>,
     bandwidth: u64,
 }
@@ -173,6 +174,7 @@ enum Phase {
     EncodingHigh,
     EncodingFullHd,
     Ready(Manifest),
+    Incremental(Profile, Variant, bool),
     Failed(&'static str),
 }
 struct JobState {
@@ -185,6 +187,8 @@ struct Job {
     media_id: i64,
     start_ms: u64,
     audio_stream: Option<u32>,
+    source: Option<SourceIdentity>,
+    mode: Option<Profile>,
     directory: TempDir,
     progress: Mutex<JobState>,
     cancel: watch::Sender<bool>,
@@ -198,6 +202,8 @@ pub(crate) struct JobView {
     audio_stream: Option<u32>,
     state: &'static str,
     master_url: Option<String>,
+    mode: &'static str,
+    profile: Option<&'static str>,
     error: Option<&'static str>,
 }
 impl Job {
@@ -213,6 +219,11 @@ impl Job {
                 Some(format!("/api/hls/{}/master.m3u8", self.id)),
                 None,
             ),
+            Phase::Incremental(_, _, complete) => (
+                if *complete { "ready" } else { "streaming" },
+                Some(format!("/api/hls/{}/master.m3u8", self.id)),
+                None,
+            ),
             Phase::Failed(message) => ("failed", None, Some(*message)),
         };
         Ok(JobView {
@@ -222,6 +233,12 @@ impl Job {
             audio_stream: self.audio_stream,
             state: label,
             master_url: url,
+            mode: if self.mode.is_some() {
+                "incremental"
+            } else {
+                "prepared-vod"
+            },
+            profile: self.mode.map(Profile::name),
             error,
         })
     }
@@ -231,12 +248,15 @@ impl Job {
 pub(crate) struct StartOptions {
     start_ms: Option<u64>,
     audio_stream: Option<u32>,
+    mode: Option<String>,
+    profile: Option<String>,
 }
 #[derive(Serialize)]
 pub(crate) struct HlsCapabilities {
     configured: bool,
     profiles: [&'static str; 3],
     mode: &'static str,
+    modes: [&'static str; 2],
     max_jobs: usize,
     max_window_seconds: u64,
     max_job_bytes: u64,
@@ -255,6 +275,7 @@ pub(crate) async fn capabilities(
             "1920x1080-h264-aac",
         ],
         mode: "prepared-vod",
+        modes: ["prepared-vod", "incremental"],
         max_jobs: MAX_JOBS,
         max_window_seconds: MAX_WINDOW_SECONDS,
         max_job_bytes: MAX_JOB_BYTES,
@@ -275,6 +296,15 @@ pub(crate) async fn start(
     }
     video_demuxer(&path)?;
     super::probe::validate_audio_stream(&state.probe, &path, options.audio_stream).await?;
+    let mode = match options.mode.as_deref().unwrap_or("prepared-vod") {
+        "prepared-vod" if options.profile.is_none() => None,
+        "incremental" => Some(
+            Profile::parse(options.profile.as_deref().unwrap_or("low"))
+                .ok_or_else(|| ApiError::bad("Unknown HLS profile"))?,
+        ),
+        _ => return Err(ApiError::bad("Invalid HLS mode or profile")),
+    };
+    let source = SourceIdentity::read(&path)?;
     let executable = state.transcoder.executable()?;
     let slot = state
         .hls
@@ -284,12 +314,29 @@ pub(crate) async fn start(
         .map_err(|_| ApiError::busy())?;
     // Shared with the progressive fMP4 transcoder. One encoder process per job.
     let encoder = state.transcoder.acquire_permit()?;
-    let (job, rx) = make_job(&state.hls, user.id, id, offset, options.audio_stream, slot)?;
+    let (job, rx) = make_job_with_mode(
+        &state.hls,
+        user.id,
+        id,
+        offset,
+        options.audio_stream,
+        slot,
+        mode,
+        Some(source),
+    )?;
     let view = job.view()?;
-    tokio::spawn(generate(job.clone(), rx, executable, path, encoder));
-    tokio::spawn(expire(state.hls.clone(), job));
+    tokio::spawn(generate(
+        state.clone(),
+        job.clone(),
+        rx,
+        executable,
+        path,
+        encoder,
+    ));
+    tokio::spawn(expire(state, job));
     Ok((StatusCode::ACCEPTED, Json(view)))
 }
+#[cfg(test)]
 fn make_job(
     manager: &HlsManager,
     owner: i64,
@@ -297,6 +344,48 @@ fn make_job(
     start_ms: u64,
     audio_stream: Option<u32>,
     slot: OwnedSemaphorePermit,
+) -> ApiResult<(Arc<Job>, watch::Receiver<bool>)> {
+    make_job_with_mode(
+        manager,
+        owner,
+        media_id,
+        start_ms,
+        audio_stream,
+        slot,
+        None,
+        None,
+    )
+}
+#[derive(Clone, PartialEq, Eq)]
+struct SourceIdentity {
+    path: PathBuf,
+    length: u64,
+    modified: SystemTime,
+}
+impl SourceIdentity {
+    fn read(path: &Path) -> ApiResult<Self> {
+        let path = std::fs::canonicalize(path).map_err(|_| missing())?;
+        let m = std::fs::metadata(&path).map_err(|_| missing())?;
+        if !m.is_file() {
+            return Err(missing());
+        }
+        Ok(Self {
+            path,
+            length: m.len(),
+            modified: m.modified().map_err(|_| missing())?,
+        })
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn make_job_with_mode(
+    manager: &HlsManager,
+    owner: i64,
+    media_id: i64,
+    start_ms: u64,
+    audio_stream: Option<u32>,
+    slot: OwnedSemaphorePermit,
+    mode: Option<Profile>,
+    source: Option<SourceIdentity>,
 ) -> ApiResult<(Arc<Job>, watch::Receiver<bool>)> {
     // System temporary directories are unique and not publicly served. Keep the TempDir guard
     // alive until both the worker and all active asset response streams have released the job.
@@ -311,9 +400,15 @@ fn make_job(
         media_id,
         start_ms,
         audio_stream,
+        source,
+        mode,
         directory,
         progress: Mutex::new(JobState {
-            phase: Phase::EncodingLow,
+            phase: match mode {
+                Some(Profile::High) => Phase::EncodingHigh,
+                Some(Profile::FullHd) => Phase::EncodingFullHd,
+                _ => Phase::EncodingLow,
+            },
             last_access: Instant::now(),
         }),
         cancel,
@@ -330,7 +425,17 @@ async fn checked_job(state: &AppState, headers: &HeaderMap, id: &str) -> ApiResu
     let user = authenticated(state, headers).await?;
     let job = state.hls.lookup(id, user.id)?;
     // Re-check current library membership/ACL and present source, not merely the original job owner.
-    authorized_media_path(state, user.id, job.media_id).await?;
+    let path = match authorized_media_path(state, user.id, job.media_id).await {
+        Ok(path) => path,
+        Err(e) => {
+            state.hls.remove(&job);
+            return Err(e);
+        }
+    };
+    if !source_matches(&job, &path) {
+        state.hls.remove(&job);
+        return Err(missing());
+    }
     if *job.cancel.borrow() {
         return Err(missing());
     }
@@ -354,17 +459,23 @@ pub(crate) async fn cancel(
     state.hls.remove(&job);
     Ok(StatusCode::NO_CONTENT)
 }
-async fn expire(manager: HlsManager, job: Arc<Job>) {
+async fn expire(app: AppState, job: Arc<Job>) {
+    let manager = app.hls.clone();
     let mut cancel = job.cancel.subscribe();
     loop {
         if *cancel.borrow() {
+            manager.remove(&job);
             return;
         }
         tokio::select! {
             _=tokio::time::sleep(Duration::from_secs(10))=>{},
-            _=cancel.changed()=>return,
+            _=cancel.changed()=>{manager.remove(&job);return;},
         }
         if *cancel.borrow() {
+            return;
+        }
+        if !current_source(&app, &job).await {
+            manager.remove(&job);
             return;
         }
         let state = match job.progress.lock() {
@@ -375,10 +486,13 @@ async fn expire(manager: HlsManager, job: Arc<Job>) {
             }
         };
         let expired = match &state.phase {
-            Phase::Ready(_) => state.last_access.elapsed() >= READY_TTL,
+            Phase::Ready(_) | Phase::Incremental(_, _, true) => {
+                state.last_access.elapsed() >= READY_TTL
+            }
             Phase::Failed(_) => state.last_access.elapsed() >= FAILED_TTL,
-            _ => false,
+            _ => state.last_access.elapsed() >= READY_TTL,
         };
+        drop(state);
         if expired {
             manager.remove(&job);
             return;
@@ -407,6 +521,7 @@ pub(crate) async fn master(
         st.last_access = Instant::now();
         match &st.phase {
             Phase::Ready(m) => m.master.clone(),
+            Phase::Incremental(p, _, _) => incremental_master(*p),
             _ => return Err(not_ready()),
         }
     };
@@ -436,18 +551,19 @@ pub(crate) async fn asset(
 ) -> ApiResult<Response> {
     let job = checked_job(&state, &headers, &id).await?;
     let p = Profile::parse(&profile).ok_or_else(missing)?;
-    let playlist = {
+    let (playlist, identity) = {
         let mut st = job.progress.lock().map_err(|_| ApiError::internal())?;
         st.last_access = Instant::now();
-        let manifest = match &st.phase {
-            Phase::Ready(m) => m,
+        let variant = match &st.phase {
+            Phase::Ready(m) => m.variant(p),
+            Phase::Incremental(q, v, _) if q.name() == p.name() => v,
+            Phase::Incremental(_, _, _) => return Err(missing()),
             _ => return Err(not_ready()),
         };
-        let variant = manifest.variant(p);
         if file == "index.m3u8" {
-            Some(variant.playlist.clone())
+            (Some(variant.playlist.clone()), None)
         } else if safe_segment(&file) && variant.segments.contains(&file) {
-            None
+            (None, variant.segment_identity.get(&file).copied())
         } else {
             return Err(missing());
         }
@@ -476,7 +592,10 @@ pub(crate) async fn asset(
     }
     let data = tokio::fs::File::open(path).await.map_err(|_| missing())?;
     let meta = data.metadata().await.map_err(|_| missing())?;
-    if !meta.is_file() {
+    if !meta.is_file()
+        || identity
+            .is_some_and(|(len, mtime)| meta.len() != len || meta.modified().ok() != Some(mtime))
+    {
         return Err(missing());
     }
     let size = meta.len();
@@ -719,18 +838,32 @@ async fn encode(
     storage(root.to_owned()).await
 }
 fn parse_variant(root: &Path, p: Profile) -> ApiResult<Variant> {
+    parse_snapshot(root, p, false).map(|(v, _)| v)
+}
+fn parse_snapshot(root: &Path, p: Profile, event: bool) -> ApiResult<(Variant, bool)> {
     let dir = root.join(p.name());
     let path = dir.join("index.m3u8");
-    let size = std::fs::metadata(&path).map_err(|_| failed())?.len();
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| failed())?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(failed());
+    }
+    let size = meta.len();
     if size == 0 || size > MAX_PLAYLIST_BYTES {
         return Err(failed());
     }
     let text = std::fs::read_to_string(&path).map_err(|_| failed())?;
+    if text.len() as u64 > MAX_PLAYLIST_BYTES {
+        return Err(failed());
+    }
     let mut lines = text.lines();
     if lines.next() != Some("#EXTM3U") {
         return Err(failed());
     }
     let mut segments = HashSet::new();
+    let mut segment_identity = HashMap::new();
+    let mut target = false;
+    let mut sequence = false;
+    let mut version = false;
     let mut durations = Vec::new();
     let mut pending: Option<f64> = None;
     let mut independent = false;
@@ -756,7 +889,13 @@ fn parse_variant(root: &Path, p: Profile) -> ApiResult<Variant> {
             pending = Some(d);
         } else if line == "#EXT-X-INDEPENDENT-SEGMENTS" {
             independent = true
-        } else if line == "#EXT-X-PLAYLIST-TYPE:VOD" {
+        } else if line
+            == if event {
+                "#EXT-X-PLAYLIST-TYPE:EVENT"
+            } else {
+                "#EXT-X-PLAYLIST-TYPE:VOD"
+            }
+        {
             vod = true
         } else if line == "#EXT-X-ENDLIST" {
             if pending.is_some() {
@@ -764,14 +903,20 @@ fn parse_variant(root: &Path, p: Profile) -> ApiResult<Variant> {
             }
             ended = true
         } else if line == "#EXT-X-MEDIA-SEQUENCE:0" {
+            if event && sequence {
+                return Err(failed());
+            }
+            sequence = true;
         } else if let Some(n) = line.strip_prefix("#EXT-X-VERSION:") {
-            if n.parse::<u32>().is_err() {
+            if n.parse::<u32>().is_err() || (event && version) {
                 return Err(failed());
             }
+            version = true;
         } else if let Some(n) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
-            if !n.parse::<u32>().is_ok_and(|v| (1..=8).contains(&v)) {
+            if !n.parse::<u32>().is_ok_and(|v| (1..=8).contains(&v)) || (event && target) {
                 return Err(failed());
             }
+            target = true;
         } else {
             // No URI-bearing tags, network/file URLs, query strings, path separators, or unexpected tags.
             if !safe_segment(line)
@@ -786,6 +931,25 @@ fn parse_variant(root: &Path, p: Profile) -> ApiResult<Variant> {
             if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
                 return Err(failed());
             }
+            if event {
+                use std::io::Read;
+                let mut sync = [0u8; 1];
+                if meta.len() < 188
+                    || meta.len() % 188 != 0
+                    || std::fs::File::open(&segment)
+                        .and_then(|mut f| f.read_exact(&mut sync))
+                        .is_err()
+                    || sync[0] != 0x47
+                {
+                    return Err(failed());
+                }
+            }
+            if event {
+                segment_identity.insert(
+                    line.to_owned(),
+                    (meta.len(), meta.modified().map_err(|_| failed())?),
+                );
+            }
             bandwidth = bandwidth.max((meta.len() as f64 * 8.0 / duration * 1.1).ceil() as u64);
             durations.push(duration);
             segments.insert(line.to_owned());
@@ -794,18 +958,32 @@ fn parse_variant(root: &Path, p: Profile) -> ApiResult<Variant> {
     if pending.is_some()
         || !independent
         || !vod
-        || !ended
+        || (!event && !ended)
+        || (event && !(target && sequence && version))
         || segments.is_empty()
         || durations.iter().sum::<f64>() > MAX_WINDOW_SECONDS as f64 + 2.0
     {
         return Err(failed());
     }
-    Ok(Variant {
-        playlist: text,
-        segments,
-        durations,
-        bandwidth,
-    })
+    let text = if event {
+        text.replacen(
+            "#EXTM3U\n",
+            "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n",
+            1,
+        )
+    } else {
+        text
+    };
+    Ok((
+        Variant {
+            playlist: text,
+            segments,
+            segment_identity,
+            durations,
+            bandwidth,
+        },
+        ended,
+    ))
 }
 fn manifest(root: &Path) -> ApiResult<Manifest> {
     check_storage(root)?;
@@ -879,13 +1057,142 @@ async fn prepare(
         .await
         .map_err(|_| ApiError::internal())?
 }
+fn source_matches(job: &Job, path: &Path) -> bool {
+    job.source
+        .as_ref()
+        .is_none_or(|expected| SourceIdentity::read(path).is_ok_and(|actual| &actual == expected))
+}
+async fn current_source(state: &AppState, job: &Job) -> bool {
+    authorized_media_path(state, job.owner, job.media_id)
+        .await
+        .is_ok_and(|path| source_matches(job, &path))
+}
+fn incremental_master(p: Profile) -> String {
+    let (w, h) = p.resolution();
+    // Conservative fixed codec/rate envelope, not a fabricated adaptive ladder.
+    format!("#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={},RESOLUTION={}x{},FRAME-RATE=30.000\n{}/index.m3u8\n",p.floor_bandwidth()*2,w,h,p.name())
+}
+async fn publish_snapshot(job: &Arc<Job>, p: Profile, complete: bool) -> ApiResult<()> {
+    let root = job.directory.path().to_owned();
+    let (variant, ended) = tokio::task::spawn_blocking(move || {
+        check_storage(&root)?;
+        parse_snapshot(&root, p, true)
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+    if complete && !ended {
+        return Err(failed());
+    }
+    let mut st = job.progress.lock().map_err(|_| ApiError::internal())?;
+    if *job.cancel.borrow() {
+        return Err(cancelled());
+    }
+    if let Phase::Incremental(_, previous, _) = &st.phase {
+        // Event sequence cannot be rewritten: exact prefix durations and listed segment names.
+        if variant.durations.len() < previous.durations.len()
+            || !previous
+                .durations
+                .iter()
+                .zip(&variant.durations)
+                .all(|(a, b)| a == b)
+            || !previous.segments.is_subset(&variant.segments)
+            || previous
+                .segment_identity
+                .iter()
+                .any(|(name, identity)| variant.segment_identity.get(name) != Some(identity))
+        {
+            return Err(failed());
+        }
+    }
+    // Do not publish ENDLIST before the encoder has exited successfully.
+    if !complete && ended {
+        return Ok(());
+    }
+    st.phase = Phase::Incremental(p, variant, complete);
+    Ok(())
+}
+async fn prepare_incremental(
+    state: &AppState,
+    job: &Arc<Job>,
+    mut cancel: watch::Receiver<bool>,
+    executable: &Path,
+    input: &Path,
+    p: Profile,
+) -> ApiResult<()> {
+    if *cancel.borrow() || !current_source(state, job).await {
+        return Err(cancelled());
+    }
+    let root = job.directory.path();
+    let dir = root.join(p.name());
+    tokio::fs::create_dir(&dir)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let mut args = arguments_with_audio(input, job.start_ms, p, job.audio_stream)?;
+    for arg in &mut args {
+        if arg == "vod" {
+            *arg = OsString::from("event");
+        } else if arg == "independent_segments" {
+            *arg = OsString::from("independent_segments+temp_file");
+        }
+    }
+    let mut child = Command::new(executable)
+        .args(args)
+        .current_dir(&dir)
+        .env_remove("FFREPORT")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "FFmpeg launch failed"))?;
+    let deadline = Instant::now() + MAX_WALL;
+    let mut interval = tokio::time::interval(Duration::from_millis(350));
+    let result = loop {
+        tokio::select! {
+            _=cancel.changed()=>break Err(cancelled()),
+            _=tokio::time::sleep_until(deadline)=>break Err(failed()),
+            done=child.wait()=>{
+                break match done {Ok(s) if s.success() && current_source(state,job).await => publish_snapshot(job,p,true).await,_=>Err(failed())};
+            }
+            _=interval.tick()=>{
+                if !current_source(state,job).await {break Err(cancelled());}
+                if let Err(err)=storage(root.to_owned()).await {break Err(err);}
+                // Before the first finalized segment FFmpeg hasn't published an index.
+                // During a Windows atomic rename there may briefly be no index. Keep the last
+                // validated immutable snapshot; never serve unchecked new bytes.
+                if dir.join("index.m3u8").is_file() {
+                    if let Err(err)=publish_snapshot(job,p,false).await {
+                        if dir.join("index.m3u8").exists() {break Err(err);}
+                    }
+                }
+            }
+        }
+    };
+    if result.is_err() {
+        terminate(&mut child).await;
+    }
+    result
+}
+
 async fn generate(
+    state: AppState,
     job: Arc<Job>,
     cancel: watch::Receiver<bool>,
     executable: Arc<PathBuf>,
     input: PathBuf,
     _encoder: OwnedSemaphorePermit,
 ) {
+    if let Some(profile) = job.mode {
+        let result = prepare_incremental(&state, &job, cancel, &executable, &input, profile).await;
+        if let Err(e) = result {
+            if let Ok(mut st) = job.progress.lock() {
+                st.phase = Phase::Failed(e.message);
+                st.last_access = Instant::now();
+            }
+        }
+        // TempDir lease remains valid for in-flight responses, including cancellation.
+        return;
+    }
     let result = prepare(&job, cancel, &executable, &input).await;
     let result = if *job.cancel.borrow() {
         Err(cancelled())
@@ -959,6 +1266,40 @@ mod tests {
         let variant = parse_variant(root.path(), Profile::Low).unwrap();
         assert!(variant.segments.contains("seg_00000.ts"));
         assert!(!variant.segments.contains("seg_00001.ts"));
+    }
+    #[test]
+    fn incremental_snapshot_requires_finalized_sequential_segments() {
+        let root = tempfile::tempdir().unwrap();
+        let low = root.path().join("low");
+        std::fs::create_dir(&low).unwrap();
+        let event="#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXTINF:4.000000,\n";
+        let mut ts = [0; 188];
+        ts[0] = 0x47;
+        std::fs::write(low.join("seg_00000.ts.tmp"), ts).unwrap();
+        let write =
+            |s: &str| std::fs::write(low.join("index.m3u8"), format!("{event}{s}")).unwrap();
+        write("seg_00000.ts\n");
+        assert!(parse_snapshot(root.path(), Profile::Low, true).is_err());
+        std::fs::rename(low.join("seg_00000.ts.tmp"), low.join("seg_00000.ts")).unwrap();
+        let (v, complete) = parse_snapshot(root.path(), Profile::Low, true).unwrap();
+        assert!(!complete && v.segments.len() == 1);
+        assert!(v
+            .playlist
+            .contains("#EXT-X-START:TIME-OFFSET=0,PRECISE=YES"));
+        for bad in [
+            "https://example.invalid/a.ts\n",
+            "../seg_00000.ts\n",
+            "seg_00000.ts.tmp\n",
+            "seg_00001.ts\n",
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://bad\"\nseg_00000.ts\n",
+        ] {
+            write(bad);
+            assert!(parse_snapshot(root.path(), Profile::Low, true).is_err());
+        }
+        write("seg_00000.ts\n#EXT-X-ENDLIST\n");
+        assert!(parse_snapshot(root.path(), Profile::Low, true).unwrap().1);
+        std::fs::write(low.join("seg_00000.ts"), b"partial").unwrap();
+        assert!(parse_snapshot(root.path(), Profile::Low, true).is_err());
     }
     #[tokio::test]
     async fn owner_slots_and_cancellation() {
