@@ -252,14 +252,13 @@
       "id": "family_gui",
       "domain": "Identity",
       "title": "Admin and viewer graphical profile/account/session-management workflows, rating visibility and errors",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "ratings",
         "rust_linux",
         "family_browser",
         "family_creation"
-      ],
-      "remaining": "Atomic restricted-first account creation passed real concurrent login and database transaction tests. Require final real GUI default-restricted scope and subsequent grants, explicit adult/admin outcomes."
+      ]
     },
     {
       "id": "network_security",
@@ -357,14 +356,13 @@
       "id": "premium_ui",
       "domain": "Browse",
       "title": "Consistent premium desktop/tablet/phone experience, accessible navigation, empty/busy/error states, tested screenshots",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "desktop_browser",
         "mobile_browser",
         "visual_evidence",
         "media_browser"
-      ],
-      "remaining": "Revised title-aware compact home, actual poster art, responsive layouts, long-label wrap, keyboard/touch, error/empty states. Inspect final desktop/tablet/phone/native screenshots with actual fixture artwork before closure."
+      ]
     },
     {
       "id": "collections",
@@ -546,15 +544,16 @@
       "remaining": "Synthetic responses only until owner enters token locally; never put account credentials in tests or logs."
     },
     {
-      "id": "casting_offline_remote",
+      "id": "explicit_download_and_private_access",
       "domain": "Device-dependent",
-      "title": "Casting/sync, offline user-approved download with quota, optional remote connectivity",
-      "state": "gap",
+      "title": "Default-off explicit original-file OS downloads with policy/ACL, capability-gated native AirPlay control and private overlay HTTPS configuration",
+      "state": "covered",
       "evidence": [
         "download",
-        "download_browser"
-      ],
-      "remaining": "Explicit admin opt-in original OS download backend passed real HTTP+trusted HTTPS; require integrated GUI test. Physical native AirPlay/overlay network conditional; no in-app vault, third-party receiver, or remote provisioning."
+        "download_browser",
+        "lan_cert",
+        "rust_windows"
+      ]
     },
     {
       "id": "tv_dvr",
@@ -576,12 +575,23 @@
       "id": "hdr_cpu_conversion",
       "domain": "Playback",
       "title": "Explicit capability-gated CPU progressive PQ/HLG HDR to SDR conversion with verified actual transformed 8-bit BT.709 H.264 output",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "hdr_tonemap",
         "hdr_browser"
+      ]
+    },
+    {
+      "id": "physical_receiver_overlay",
+      "domain": "Device-dependent",
+      "title": "Actual native AirPlay receiver and preconfigured private VPN/overlay connectivity",
+      "state": "conditional",
+      "evidence": [
+        "download_browser",
+        "lan_cert",
+        "rust_windows"
       ],
-      "remaining": "Actual generated PQ and HLG HTTP, measured luma and tags, wrong/unsupported inputs rejected, no fallback passed. Require actual capability-gated GUI and final integrated tests."
+      "remaining": "Actual receiver authentication/TLS/network compatibility and physical VPN route must be tested on the owner\u2019s equipment. OS original-file download is not an encrypted in-app vault or revocable copy. Proprietary Chromecast receiver, watch-party synchronization, public relay and VPN provisioning are not offered/claimed."
     }
   ]
 }

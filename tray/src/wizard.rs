@@ -35,7 +35,7 @@ use windows_sys::Win32::{
             GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
             OFN_PATHMUSTEXIST, OPENFILENAMEW,
         },
-        Controls::BST_CHECKED,
+        Controls::{BST_CHECKED, EM_SETREADONLY},
         Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus},
         Shell::{
             FOLDERID_Videos, SHBrowseForFolderW, SHGetKnownFolderPath, SHGetPathFromIDListW,
