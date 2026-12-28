@@ -1,5 +1,6 @@
 mod catalog;
 mod client_assets;
+mod downloads;
 mod embedded;
 mod grouping;
 pub mod gui_setup;
@@ -147,6 +148,7 @@ struct AppState {
     hls: hls::HlsManager,
     tmdb: tmdb::Provider,
     client: client_assets::ClientAssets,
+    downloads: downloads::Manager,
 }
 
 #[derive(Debug)]
@@ -784,6 +786,9 @@ fn router_with_security(state: AppState, policy: security::Security) -> Router {
         .route("/api/collections",get(management::collections).post(management::save_collection))
         .route("/api/collections/{id}",axum::routing::delete(management::delete_collection))
         .route("/api/media/{id}/stream",get(stream).head(stream))
+        .route("/api/downloads/capabilities",get(downloads::capabilities))
+        .route("/api/admin/downloads/policy",get(downloads::get_policy).put(downloads::set_policy))
+        .route("/api/media/{id}/download",get(downloads::download).head(downloads::download))
         .route("/api/transcode/capabilities",get(transcode::capabilities))
         .route("/api/media/{id}/transcode",get(transcode::stream).head(transcode::stream))
         .route("/api/media/{id}/progress",get(get_progress).put(set_progress))
@@ -802,6 +807,7 @@ fn state(conn: Connection, root: PathBuf) -> anyhow::Result<AppState> {
         hls: hls::HlsManager::new(),
         tmdb: tmdb::Provider::disabled(),
         client: client_assets::ClientAssets::default(),
+        downloads: downloads::Manager::default(),
     })
 }
 /// Developer CLI and the native GUI's dedicated child process share the same engine.

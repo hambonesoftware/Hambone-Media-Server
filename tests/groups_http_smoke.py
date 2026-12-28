@@ -22,6 +22,9 @@ with tempfile.TemporaryDirectory(prefix="hms-groups-") as td:
         image=folder/"Photo.png"
         subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=160x90:rate=1","-frames:v","1","-threads","1",str(image)],check=True)
         sidecar(image,title=parent.split("/")[0]+" photo",rating="G")
+    # Same title/year candidate versions, never auto-deleted. One is restricted.
+    for i,rating in enumerate(("G","R")):
+        copy=media/f"Version {i}.mp4";copy.write_bytes(fixture.read_bytes());sidecar(copy,title="Possible duplicate",year=2025,rating=rating)
     pw=secrets.token_urlsafe(24);viewer_pw=secrets.token_urlsafe(24)
     child=pexpect.spawn(str(binary),["--data-dir",str(data),"create-user","--username","admin","--admin"],encoding="utf-8",timeout=30)
     child.expect("Local password");child.sendline(pw);child.expect("Confirm password");child.sendline(pw);child.expect("Local user created");child.expect(pexpect.EOF);child.close();assert child.exitstatus==0
@@ -72,6 +75,8 @@ with tempfile.TemporaryDirectory(prefix="hms-groups-") as td:
             assert checked(f"/api/media/{member['id']}/stream",admin).startswith(b"\x89PNG\r\n\x1a\n")
         genres=groups("genre",admin)["items"];assert {v["title"] for v in genres}=={"Adventure","Mystery","Jazz"}
         assert next(g["count"] for g in genres if g["title"]=="Adventure")==2
+        duplicate=groups("duplicates",admin)["items"];assert len(duplicate)==1 and duplicate[0]["title"]=="Possible duplicate" and duplicate[0]["count"]==2
+        assert members("duplicates",duplicate[0]["key"],admin)["total"]==2
         assert req("/api/groups?facet=invalid",admin)[0]==400
         assert req("/api/media?facet=series&group=invalid",admin)[0]==400
         assert members("artist",one["key"],admin)["total"]==0
@@ -85,9 +90,11 @@ with tempfile.TemporaryDirectory(prefix="hms-groups-") as td:
         assert allowed["total"]==1 and allowed["items"][0]["title"]=="Second episode"
         assert visible["artwork_id"]==allowed["items"][0]["id"]
         assert next(g["count"] for g in groups("genre",viewer)["items"] if g["title"]=="Adventure")==1
+        assert groups("duplicates",viewer)["total"]==0
+        assert members("duplicates",duplicate[0]["key"],viewer)["total"]==1
         checked(f"/api/admin/users/{uid}/access",admin,"PUT",{"restricted":True,"libraries":[],"max_rating":0},204)
         assert groups("series",viewer)["total"]==0 and members("series",one["key"],viewer)["total"]==0
-        print("PASS: authenticated group pagination, chronological episodes, artist/album isolation, duplicate folder labels separated, genre facets, actual audio and photo streams, rating and library ACL revalidation")
+        print("PASS: authenticated group pagination, chronological episodes, artist/album isolation, duplicate folder labels separated, genre and possible duplicate facets, actual audio and photo streams, rating and library ACL revalidation")
     finally:
         process.terminate()
         try:process.wait(timeout=10)

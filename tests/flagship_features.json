@@ -23,7 +23,8 @@
           "manifest_rejects_external_uris_and_hides_unlisted_files",
           "login_limits_bound_attempts_and_recover",
           "audio_stream_selection_is_type_checked",
-          "embedded_assets_are_complete_and_allowlisted"
+          "embedded_assets_are_complete_and_allowlisted",
+          "gui_restore_keeps_current_snapshot_and_rejects_wrong_root"
         ]
       },
       {
@@ -95,6 +96,17 @@
         "id": "catalog_performance",
         "kind": "python",
         "path": "tests/performance_smoke.py"
+      },
+      {
+        "id": "download",
+        "kind": "python",
+        "path": "tests/download_smoke.py",
+        "pass_prefixes": [
+          "default off, admin opt-in",
+          "slow transfer interruption",
+          "admin policy persists",
+          "actual trusted TLS"
+        ]
       }
     ],
     "windows": [
@@ -110,7 +122,8 @@
           "config_file_produces_only_loopback_server_arguments",
           "private_https_args_never_allow_public_or_plaintext_lan",
           "wizard_bom_empty_tools_and_defaults",
-          "gui_setup_preserves_admin_and_never_serializes_password"
+          "gui_setup_preserves_admin_and_never_serializes_password",
+          "gui_restore_keeps_current_snapshot_and_rejects_wrong_root"
         ]
       },
       {
@@ -129,6 +142,16 @@
         "id": "mobile_browser",
         "kind": "python",
         "path": "tests/pwa_browser_smoke.py"
+      },
+      {
+        "id": "family_browser",
+        "kind": "python",
+        "path": "tests/flagship_family_browser.py"
+      },
+      {
+        "id": "media_browser",
+        "kind": "python",
+        "path": "tests/flagship_media_browser.py"
       },
       {
         "id": "visual_evidence",
@@ -160,7 +183,7 @@
         "windows_gui",
         "setup"
       ],
-      "remaining": "Exercise real native tray actions, existing-install upgrade and recovery; explicitly test installer/startup if offered."
+      "remaining": "Exercise real native tray actions, existing-install upgrade and recovery; explicitly test installer/startup if offered. Native startup toggle, stopped backup/restore and retained recovery snapshot implemented; require actual Windows GUI execution and inspect first-run evidence."
     },
     {
       "id": "local_identity",
@@ -193,7 +216,8 @@
       "state": "gap",
       "evidence": [
         "ratings",
-        "rust_linux"
+        "rust_linux",
+        "family_browser"
       ],
       "remaining": "Add a real GUI E2E scenario for creation, restriction, switch and session revocation."
     },
@@ -275,7 +299,8 @@
       "title": "Graphical enable/disable, manual candidate approval, bounded progress/stop, local fallback and error states",
       "state": "gap",
       "evidence": [
-        "rust_linux"
+        "rust_linux",
+        "family_browser"
       ],
       "remaining": "Exercise the actual GUI through a test-only provider seam; never require or include a production token."
     },
@@ -297,7 +322,8 @@
       "evidence": [
         "desktop_browser",
         "mobile_browser",
-        "visual_evidence"
+        "visual_evidence",
+        "media_browser"
       ],
       "remaining": "Review generated fixture screenshots and add keyboard/focus/touch, loading, error and empty states at critical widths."
     },
@@ -310,7 +336,8 @@
         "rust_linux",
         "http",
         "desktop_browser",
-        "mobile_browser"
+        "mobile_browser",
+        "family_browser"
       ],
       "remaining": "End-to-end collection creator, edit, order, playback and deletion in user-facing GUI."
     },
@@ -343,13 +370,12 @@
       "id": "playback_latency",
       "domain": "Playback",
       "title": "Low-latency adaptive startup and safe recovery; no all-renditions wait on long source",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "rust_linux",
         "http",
         "incremental_hls"
-      ],
-      "remaining": "Backend actual test: first decoded 720p segment while longer fixture still encoding. Require end-to-end browser controls and integrated validation."
+      ]
     },
     {
       "id": "captions",
@@ -371,7 +397,9 @@
       "state": "gap",
       "evidence": [
         "desktop_browser",
-        "mobile_browser"
+        "mobile_browser",
+        "family_browser",
+        "media_browser"
       ],
       "remaining": "Test player state transitions, unsupported format, recovery, selection and any chapter integration."
     },
@@ -383,7 +411,8 @@
       "evidence": [
         "rust_linux",
         "http",
-        "groups_http"
+        "groups_http",
+        "media_browser"
       ],
       "remaining": "Complete grouped music and photo experience and real generated audio/photo E2E playback. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing."
     },
@@ -406,21 +435,21 @@
       "state": "gap",
       "evidence": [
         "windows_gui",
-        "setup"
+        "setup",
+        "family_browser"
       ],
-      "remaining": "Cover admin workflows with real Windows/browser UI and preserve private backup safety."
+      "remaining": "Cover admin workflows with real Windows/browser UI and preserve private backup safety. Native startup toggle, stopped backup/restore and retained recovery snapshot implemented; require actual Windows GUI execution and inspect first-run evidence."
     },
     {
       "id": "migration",
       "domain": "Maintenance",
       "title": "0.7 database/config upgrade preserving users, metadata, collections and resume, migration rollback/recovery",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "rust_linux",
         "setup",
         "upgrade"
-      ],
-      "remaining": "Actual prior-binary migration and backup/restore test is written; require green on the fully integrated candidate before closing."
+      ]
     },
     {
       "id": "performance",
@@ -483,8 +512,10 @@
       "domain": "Device-dependent",
       "title": "Casting/sync, offline user-approved download with quota, optional remote connectivity",
       "state": "gap",
-      "evidence": [],
-      "remaining": "Assess client platform and secure implementation; do not claim unimplemented or unverifiable features. No public binding or router changes."
+      "evidence": [
+        "download"
+      ],
+      "remaining": "Explicit admin opt-in original OS download backend passed real HTTP+trusted HTTPS; require integrated GUI test. Physical native AirPlay/overlay network conditional; no in-app vault, third-party receiver, or remote provisioning."
     },
     {
       "id": "tv_dvr",

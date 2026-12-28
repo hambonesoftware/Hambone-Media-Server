@@ -73,7 +73,7 @@ Selectable audio: `GET/HEAD /api/media/{id}/transcode?...&audio_stream=2` and `P
 
 ## Grouped library navigation
 
-`GET /api/groups?facet=series|artist|album|photo_album|genre&limit=24&offset=0`
+`GET /api/groups?facet=series|artist|album|photo_album|genre|duplicates&limit=24&offset=0`
 returns `{items:[{key,title,subtitle,count,artwork_id}],limit,offset,total}`.
 Optional `q` searches group title/subtitle and `library` narrows to an authorized
 library. The opaque lowercase hexadecimal key is generated from the group
@@ -92,4 +92,4 @@ Supported sort values: `title`, `title-desc`, `newest`, `year`,
 Optional existing q/kind/library/view filters still apply. Invalid facets,
 keys or sort options return 400. Both the group index, visible group count,
 representative artwork ID and member retrieval reapply current library and
-parental rating authorization; a stale key cannot grant access.
+parental rating authorization; a stale key cannot grant access. The optional duplicates facet only shows two or more currently visible candidate versions with matching title/year/type (episode number or artist/album where relevant); it does not claim identical bytes and never deletes files.

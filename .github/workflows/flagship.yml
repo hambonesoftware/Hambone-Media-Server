@@ -57,15 +57,23 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable
       - run: cargo build --locked --release
+      - run: python -m pip install pillow
       - name: Require actual Windows GUI execution
         env:
           HMS_BIN: ${{ github.workspace }}/target/release/HMS.exe
+          HMS_WINDOWS_VISUAL_DIR: ${{ github.workspace }}/evidence/native-visuals
         run: python tests/flagship_gate.py run windows --report evidence/report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: flagship-evidence-windows
           path: evidence/report.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flagship-native-visual-evidence
+          path: evidence/native-visuals/
           if-no-files-found: error
       - name: Stage verified single-executable candidate
         if: startsWith(github.ref, 'refs/heads/release/flagship') || inputs.release == true

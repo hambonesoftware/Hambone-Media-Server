@@ -21,6 +21,12 @@ expected={
   "pwa-series-390":(390,844),
   "desktop-fast-stream-1440":(1440,900),
   "pwa-fast-stream-390":(390,844),
+  "desktop-provider-review-1440":(1440,900),
+  "desktop-family-permission-1440":(1440,900),
+  "desktop-music-1440":(1440,900),
+  "desktop-photo-1440":(1440,900),
+  "pwa-music-390":(390,844),
+  "pwa-photo-390":(390,844),
 }
 for name,size in expected.items():
     path=folder/(name+".png")

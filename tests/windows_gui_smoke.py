@@ -13,7 +13,9 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+import urllib.error
 import sys
+import sqlite3
 
 if sys.platform != "win32":
     print("SKIP: Windows notification-area UI requires Windows")
@@ -33,6 +35,10 @@ u.GetWindowLongW.argtypes=[W.HWND,C.c_int];u.GetWindowLongW.restype=C.c_long
 ENUM=C.WINFUNCTYPE(W.BOOL,W.HWND,LPARAM)
 u.EnumWindows.argtypes=[ENUM,LPARAM];u.EnumWindows.restype=W.BOOL
 u.GetClassNameW.argtypes=[W.HWND,W.LPWSTR,C.c_int];u.GetClassNameW.restype=C.c_int
+u.EnumChildWindows.argtypes=[W.HWND,ENUM,LPARAM];u.EnumChildWindows.restype=W.BOOL
+u.GetDlgCtrlID.argtypes=[W.HWND];u.GetDlgCtrlID.restype=C.c_int
+u.GetParent.argtypes=[W.HWND];u.GetParent.restype=W.HWND
+u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)];u.GetWindowRect.restype=W.BOOL
 
 # Hosted Windows service runners may have no interactive Explorer desktop.
 # This is reported as a skip, never counted as visual tray acceptance.
@@ -63,13 +69,42 @@ def window(pid, cls):
     u.EnumWindows(collect,0)
     return matches[0] if matches else None
 
-def set_text(dialog, ident, text):
-    field=u.GetDlgItem(dialog,ident)
-    assert field, f"Missing native edit control {ident}"
+def set_control_text(field,text):
+    assert field, "Missing native text control"
     contents=C.create_unicode_buffer(text)
     result=C.c_size_t()
     assert u.SendMessageTimeoutW(field,WM_SETTEXT,0,C.addressof(contents),SMTO_ABORTIFHUNG,3000,C.byref(result))
     return field
+
+def set_text(dialog,ident,text):
+    return set_control_text(u.GetDlgItem(dialog,ident),text)
+
+def file_dialog_path(hwnd,path):
+    # Standard Explorer-style file dialog Edit (edt1 / nested cmb13).
+    candidates=[]
+    @ENUM
+    def child(field,_):
+        klass=C.create_unicode_buffer(80);u.GetClassNameW(field,klass,len(klass))
+        if klass.value=="Edit" and u.IsWindowVisible(field):
+            parent=u.GetParent(field)
+            ident=u.GetDlgCtrlID(field)
+            parent_id=u.GetDlgCtrlID(parent) if parent else 0
+            candidates.append((0 if ident in (1152,1148) or parent_id in (1148,1152) else 1,field))
+        return True
+    u.EnumChildWindows(hwnd,child,0)
+    assert candidates,"No native filename edit in file picker"
+    candidates.sort(key=lambda row:row[0])
+    set_control_text(candidates[0][1],str(path))
+    click(hwnd,1)
+
+def native_capture(hwnd,name):
+    if not os.environ.get("HMS_WINDOWS_VISUAL_DIR"):return
+    from PIL import ImageGrab
+    rect=W.RECT();assert u.GetWindowRect(hwnd,C.byref(rect))
+    out=pathlib.Path(os.environ["HMS_WINDOWS_VISUAL_DIR"]);out.mkdir(parents=True,exist_ok=True)
+    shot=ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom))
+    assert shot.width>=400 and shot.height>=300
+    shot.save(out/(name+".png"))
 
 def click(dialog, ident):
     child=u.GetDlgItem(dialog,ident)
@@ -102,6 +137,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         raise AssertionError(desc)
     try:
         dlg=wait_for(lambda: (lambda h:h if h and u.IsWindowVisible(h) and u.GetDlgItem(h,10) else None)(window(proc.pid,"HamboneSetupWindow")),"visible first-run settings window")
+        native_capture(dlg,"native-first-run")
         # Browse really opens a Windows shell folder chooser, not a CLI prompt.
         click(dlg,11)
         chooser=wait_for(lambda:(lambda h:h if h and u.IsWindowVisible(h) else None)(window(proc.pid,"#32770")),"native folder browser")
@@ -116,6 +152,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
             assert not u.IsWindowVisible(u.GetDlgItem(dlg,ident)), ("Advanced control not collapsed",ident)
         click(dlg,27)
         wait_for(lambda:u.IsWindowVisible(u.GetDlgItem(dlg,12)) and u.IsWindowVisible(u.GetDlgItem(dlg,15)),"advanced controls expanded")
+        native_capture(dlg,"native-advanced-settings")
         click(dlg,27)
         wait_for(lambda:not u.IsWindowVisible(u.GetDlgItem(dlg,12)),"advanced controls collapsed")
         p1=set_text(dlg,13,password);p2=set_text(dlg,14,password)
@@ -153,6 +190,75 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         # file was staged into this disposable data directory.
         assert not (data/"hambone-media-server.exe").exists()
         tray=wait_for(lambda:window(proc.pid,"HamboneMediaTrayWindow"),"notification controller")
+        # This message is the same native command handler the tray menu uses.
+        def command(ident):assert u.PostMessageW(tray,WM_COMMAND,ident,0)
+        def modal(desc):
+            return wait_for(lambda:(lambda h:h if h and u.IsWindowVisible(h) else None)(window(proc.pid,"#32770")),desc)
+        def modal_closed():
+            wait_for(lambda:window(proc.pid,"#32770") is None,"native dialog closed")
+        def stopped():
+            try: urllib.request.urlopen(origin+"/api/health",timeout=.3)
+            except OSError: return True
+            return False
+        def request(path,method="GET",payload=None,client=auth):
+            body=json.dumps(payload).encode() if payload is not None else None
+            headers={"Origin":origin,"Content-Type":"application/json"}
+            r=urllib.request.Request(origin+path,data=body,headers=headers,method=method)
+            try:
+                with client.open(r,timeout=10) as x:return x.status,x.read()
+            except urllib.error.HTTPError as e:return e.code,e.read()
+
+        # Confirm and toggle the optional per-user sign-in startup entry only in
+        # the disposable Windows Actions profile, never on a developer's live PC.
+        if os.environ.get("GITHUB_ACTIONS")=="true" or os.environ.get("HMS_TEST_DISPOSABLE_PROFILE")=="1":
+            import winreg
+            runkey=r"Software\Microsoft\Windows\CurrentVersion\Run"
+            runname="HamboneMediaServer"
+            def startup_value():
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,runkey) as k:
+                    try:return winreg.QueryValueEx(k,runname)[0]
+                    except FileNotFoundError:return None
+            assert startup_value() is None,"disposable profile already has HMS start-up value"
+            try:
+                command(110);click(modal("startup confirmation"),6);modal_closed()
+                expected=wait_for(startup_value,"startup value written")
+                assert expected.startswith('"') and expected.endswith('"')
+                assert pathlib.Path(expected[1:-1]).resolve()==binary.resolve()
+                command(110);click(modal("disable startup confirmation"),6);modal_closed()
+                wait_for(lambda:startup_value() is None,"startup value removed")
+            finally:
+                if startup_value() is not None:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,runkey,0,winreg.KEY_SET_VALUE) as k:
+                        winreg.DeleteValue(k,runname)
+        else:
+            print("SKIP: actual startup registry toggle requires a disposable Windows profile")
+
+        # Backup from the actual stopped tray, then change the active catalogue
+        # through the actual server before restoring the prior snapshot.
+        command(102);wait_for(stopped,"native Stop released listening port");time.sleep(1)
+        snapshot=root/"tray-backup.sqlite3"
+        command(108);file_dialog_path(modal("native backup save picker"),snapshot)
+        wait_for(snapshot.is_file,"native backup file created")
+        click(modal("backup completion"),1);modal_closed()
+        command(101);wait_for(healthy,"tray restart")
+        assert request("/api/admin/users","POST",{"username":"after_backup","password":secrets.token_urlsafe(24),"admin":False})[0]==201
+        command(102);wait_for(stopped,"server stopped before restore");time.sleep(1)
+        command(109);file_dialog_path(modal("native restore open picker"),snapshot)
+        confirm=modal("restore confirmation")
+        # Wait until file dialog changed to the Yes/No confirmation.
+        confirm=wait_for(lambda:(lambda h:h if h and u.GetDlgItem(h,6) else None)(window(proc.pid,"#32770")),"restore Yes/No confirmation")
+        click(confirm,6)
+        recovery=wait_for(lambda:next(iter(data.glob("recovery-before-restore-*/hambone.sqlite3")),None),"retained previous database")
+        messagebox=wait_for(lambda:(lambda h:h if h and u.GetDlgItem(h,1) and not u.GetDlgItem(h,6) else None)(window(proc.pid,"#32770")),"restore completion message")
+        click(messagebox,1);modal_closed()
+        with sqlite3.connect(recovery) as c:
+            assert c.execute("SELECT count(*) FROM users WHERE username='after_backup'").fetchone()==(1,)
+        with sqlite3.connect(data/"hambone.sqlite3") as c:
+            assert c.execute("SELECT count(*) FROM users WHERE username='after_backup'").fetchone()==(0,)
+        assert json.loads(cfg.read_bytes())["port"]==port
+        command(101);wait_for(healthy,"tray restarted restored database")
+        assert request("/api/auth/me")[0]==401,"restored old session survived"
+        assert request("/api/auth/login","POST",{"username":"admin","password":password})[0]==200
         assert u.PostMessageW(tray,WM_CLOSE,0,0)
         assert proc.wait(timeout=25)==0
         try:urllib.request.urlopen(origin+"/api/health",timeout=1)
@@ -160,7 +266,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         else:raise AssertionError("GUI exit left the engine listening")
         if own_listener:
             with socket.create_connection(("127.0.0.1",8096),timeout=1):pass
-        print("PASS: Windows folder picker, default admin/password-only setup and auto-scan, collision-safe HMS child local login/PWA and graceful tray exit")
+        print("PASS: Windows folder picker, default admin/password-only setup and auto-scan, collision-safe HMS child local login/PWA and graceful tray stop/restart/exit, native backup and restore, recovery snapshot and optional startup toggle")
     finally:
         if proc.poll() is None:
             proc.terminate();proc.wait(timeout=10)

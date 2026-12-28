@@ -98,6 +98,41 @@ fn groups(
                 Some(library_name.to_owned()),
             )]
         }
+        "duplicates" if matches!(kind, "movie" | "show" | "music") => {
+            let stem = path.file_stem().and_then(|v| v.to_str());
+            let Some(title) = display(metadata.title.as_deref()).or_else(|| display(stem)) else {
+                return vec![];
+            };
+            let mut identity = vec![
+                kind.to_owned(),
+                normalized(&title),
+                metadata.year.map(|y| y.to_string()).unwrap_or_default(),
+            ];
+            if kind == "show" {
+                let parsed = stem.and_then(tmdb::episode_group);
+                let series = display(metadata.series.as_deref())
+                    .or_else(|| parsed.as_ref().map(|p| p.0.clone()));
+                let season = metadata.season.or_else(|| parsed.as_ref().map(|p| p.2));
+                let episode = metadata.episode.or_else(|| parsed.as_ref().map(|p| p.3));
+                let (Some(series), Some(season), Some(episode)) = (series, season, episode) else {
+                    return vec![];
+                };
+                identity.extend([normalized(&series), season.to_string(), episode.to_string()]);
+            }
+            if kind == "music" {
+                identity.extend([
+                    normalized(metadata.artist.as_deref().unwrap_or("")),
+                    normalized(metadata.album.as_deref().unwrap_or("")),
+                ]);
+            }
+            // This is a candidate group, not a content hash or automatic deduplication.
+            vec![make(
+                facet,
+                &identity,
+                title,
+                Some("Review possible versions".into()),
+            )]
+        }
         "genre" => {
             let mut seen = std::collections::HashSet::new();
             metadata
@@ -117,7 +152,7 @@ fn groups(
 pub(crate) fn valid_facet(facet: &str) -> bool {
     matches!(
         facet,
-        "series" | "artist" | "album" | "photo_album" | "genre"
+        "series" | "artist" | "album" | "photo_album" | "genre" | "duplicates"
     )
 }
 pub(crate) fn valid_key(key: &str) -> bool {
@@ -205,8 +240,9 @@ pub(crate) async fn browse(
     Ok(Json(db(&state,move|c|{
         let access=catalog::ACCESS;let kind=catalog::KIND;
         let cte=format!("WITH allowed AS (SELECT m.id, json_extract(g.value,'$.key') key, json_extract(g.value,'$.title') title, json_extract(g.value,'$.subtitle') subtitle FROM media m JOIN libraries l ON l.id=m.library_id LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN tmdb_matches t ON t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size JOIN json_each(hambone_groups(?2,COALESCE(m.file_path,m.rel_path),COALESCE(md.value,t.value,'{{}}'),{kind},l.id,l.name)) g WHERE m.present=1 AND {access} AND (?3 IS NULL OR m.library_id=?3) AND (?4='' OR instr(lower(json_extract(g.value,'$.title')),lower(?4))>0 OR instr(lower(COALESCE(json_extract(g.value,'$.subtitle'),'')),lower(?4))>0))");
-        let total=c.query_row(&format!("{cte} SELECT count(DISTINCT key) FROM allowed"),params![u.id,p.facet,p.library,q],|r|r.get(0))?;
-        let mut stmt=c.prepare(&format!("{cte} SELECT key,min(title),min(subtitle),count(*),min(id) FROM allowed GROUP BY key ORDER BY min(title) COLLATE NOCASE,key LIMIT ?5 OFFSET ?6"))?;
+        let having=if p.facet=="duplicates" {" HAVING count(*)>1"}else{""};
+        let total=c.query_row(&format!("{cte} SELECT count(*) FROM (SELECT key FROM allowed GROUP BY key{having})"),params![u.id,p.facet,p.library,q],|r|r.get(0))?;
+        let mut stmt=c.prepare(&format!("{cte} SELECT key,min(title),min(subtitle),count(*),min(id) FROM allowed GROUP BY key{having} ORDER BY min(title) COLLATE NOCASE,key LIMIT ?5 OFFSET ?6"))?;
         let items=stmt.query_map(params![u.id,p.facet,p.library,q,limit,offset],|r|Ok(GroupItem{key:r.get(0)?,title:r.get(1)?,subtitle:r.get(2)?,count:r.get(3)?,artwork_id:r.get(4)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(GroupPage{items,limit,offset,total})
     }).await?))

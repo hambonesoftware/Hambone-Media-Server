@@ -174,6 +174,86 @@ pub fn backup_database(data: &Path, output: &Path) -> anyhow::Result<()> {
     }
     ops::backup(&open_database(data)?, output)
 }
+/// Restore a chosen Hambone snapshot while the owned server child is stopped.
+/// Keep a consistent recovery snapshot of the current database and replace
+/// the active file only after validating the staged database on the same volume.
+pub fn restore_database(data: &Path, source: &Path) -> anyhow::Result<PathBuf> {
+    let active = data.join("hambone.sqlite3");
+    let source = source
+        .canonicalize()
+        .context("Backup file is unavailable")?;
+    if !active.is_file() || !source.is_file() || active.canonicalize()? == source {
+        bail!("Choose a separate backup file and an existing local installation");
+    }
+    let mut settings =
+        read_settings(data)?.ok_or_else(|| anyhow!("Local server settings are missing"))?;
+    let stage = tempfile::Builder::new()
+        .prefix("restore-stage-")
+        .tempdir_in(data)?;
+    let staged = stage.path().join("database");
+    ops::restore_new(&source, &staged)?;
+    {
+        let restored = open_database(&staged)?;
+        if count_admins(&restored)? == 0 {
+            bail!("Backup does not contain a local administrator");
+        }
+        validate_settings(&restored, &mut settings)?;
+        catalog::pin_primary(&restored, &settings.media)?;
+        // No old session may survive either a backup restoration or a later
+        // application migration. The source itself is never modified.
+        restored.execute("DELETE FROM sessions", [])?;
+        close_wal(&restored)?;
+    }
+    let recovery = tempfile::Builder::new()
+        .prefix("recovery-before-restore-")
+        .tempdir_in(data)?;
+    let retained = recovery.path().join("hambone.sqlite3");
+    {
+        let current = open_database(data)?;
+        ops::backup(&current, &retained)
+            .context("Could not retain the current database; restore cancelled")?;
+        close_wal(&current)?;
+    }
+    // A stale WAL must never be attached to the replacement database.
+    for directory in [data, staged.as_path()] {
+        for suffix in ["-wal", "-shm"] {
+            if directory.join(format!("hambone.sqlite3{suffix}")).exists() {
+                bail!("SQLite database is still in use; stop every local server instance before restoring");
+            }
+        }
+    }
+    // Flush the staged and retained snapshots before the single same-volume
+    // replacement. std::fs::rename replaces an existing regular file on Windows
+    // and Unix. If the replacement fails, active remains unchanged.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(staged.join("hambone.sqlite3"))?
+        .sync_all()?;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&retained)?
+        .sync_all()?;
+    let retained_dir = recovery.keep();
+    std::fs::rename(staged.join("hambone.sqlite3"), &active)
+        .context("Could not replace the database; the existing installation and recovery snapshot were retained")?;
+    Ok(retained_dir.join("hambone.sqlite3"))
+}
+fn close_wal(conn: &Connection) -> anyhow::Result<()> {
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+    if busy != 0 {
+        bail!("SQLite database is busy");
+    }
+    let mode: String = conn.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
+    if !mode.eq_ignore_ascii_case("delete") {
+        bail!("Could not close SQLite WAL safely");
+    }
+    Ok(())
+}
 pub fn generate_lan_cert(ip: Ipv4Addr, output: &Path) -> anyhow::Result<()> {
     lan_cert::generate(ip, output)
 }
@@ -354,6 +434,74 @@ mod tests {
         invalid.bind = "0.0.0.0".parse().unwrap();
         assert!(save(&data, invalid, None).is_err());
         assert_eq!(read_settings(&data).unwrap().unwrap().port, 9000);
+    }
+    #[test]
+    fn gui_restore_keeps_current_snapshot_and_rejects_wrong_root() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        let media = t.path().join("media");
+        std::fs::create_dir(&media).unwrap();
+        let s = settings(media.clone());
+        save(&data, s.clone(), Some(("admin", "synthetic-test-password"))).unwrap();
+        let conn = open_database(&data).unwrap();
+        catalog::pin_primary(&conn, &media.canonicalize().unwrap()).unwrap();
+        let first = t.path().join("first.sqlite3");
+        ops::backup(&conn, &first).unwrap();
+        drop(conn);
+        let mut conn = open_database(&data).unwrap();
+        create_user(&mut conn, "later", "synthetic-later-password", false).unwrap();
+        drop(conn);
+        let prior_config = std::fs::read(data.join("launcher.json")).unwrap();
+        let recovery = restore_database(&data, &first).unwrap();
+        assert!(recovery.is_file());
+        let restored = open_database(&data).unwrap();
+        assert_eq!(
+            restored
+                .query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            restored
+                .query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(restored);
+        let retained =
+            Connection::open_with_flags(&recovery, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            retained
+                .query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        drop(retained);
+        assert_eq!(
+            std::fs::read(data.join("launcher.json")).unwrap(),
+            prior_config
+        );
+        let wrong = t.path().join("other-data");
+        let other = t.path().join("other-media");
+        std::fs::create_dir(&other).unwrap();
+        save(
+            &wrong,
+            settings(other.clone()),
+            Some(("admin", "synthetic-other-password")),
+        )
+        .unwrap();
+        let c = open_database(&wrong).unwrap();
+        catalog::pin_primary(&c, &other.canonicalize().unwrap()).unwrap();
+        let snapshot = t.path().join("wrong.sqlite3");
+        ops::backup(&c, &snapshot).unwrap();
+        drop(c);
+        assert!(restore_database(&data, &snapshot).is_err());
+        assert_eq!(
+            std::fs::read(data.join("launcher.json")).unwrap(),
+            prior_config
+        );
+        assert!(restore_database(&data, &data.join("hambone.sqlite3")).is_err());
     }
     // Real TLS socket: the same generated chain as the GUI, with the certificate
     // verified against the exact IP and only the supplied root.

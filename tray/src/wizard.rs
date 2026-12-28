@@ -1111,3 +1111,33 @@ pub fn backup(parent: HWND, data: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// Explicit native backup picker. Never replace local data without confirmation;
+/// the backend retains a verified pre-restore recovery database.
+pub fn restore(parent: HWND, data: &Path) -> Result<bool, String> {
+    let source = unsafe {
+        let mut buffer = vec![0u16; 32768];
+        let filter = wide("SQLite database\0*.sqlite3\0All files\0*.*\0");
+        let title = wide("Choose a Hambone backup");
+        let mut info: OPENFILENAMEW = zeroed();
+        info.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        info.hwndOwner = parent;
+        info.lpstrFilter = filter.as_ptr();
+        info.lpstrTitle = title.as_ptr();
+        info.lpstrFile = buffer.as_mut_ptr();
+        info.nMaxFile = buffer.len() as u32;
+        info.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut info) == 0 {
+            return Ok(false);
+        }
+        PathBuf::from(String::from_utf16_lossy(
+            &buffer[..buffer.iter().position(|x| *x == 0).unwrap_or(buffer.len())],
+        ))
+    };
+    if message(parent, "Restore the selected local backup?\n\nYour existing database will be retained in a private recovery snapshot. Current accounts, metadata and watch state will be replaced with the backup, and all sessions will be invalidated. Media files and launcher settings stay unchanged. The server will remain stopped until you start it.", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
+        return Ok(false);
+    }
+    let prior = gui_setup::restore_database(data, &source).map_err(|e| e.to_string())?;
+    message(parent, &format!("Database restored. Start the server and sign in again.\n\nPrevious database retained here:\n{}", prior.display()), MB_OK | MB_ICONINFORMATION);
+    Ok(true)
+}

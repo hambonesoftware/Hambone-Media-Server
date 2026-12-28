@@ -14,8 +14,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT,
-        WPARAM,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
+        HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM,
     },
     System::{
         JobObjects::{
@@ -24,6 +24,10 @@ use windows_sys::Win32::{
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         LibraryLoader::GetModuleHandleW,
+        Registry::{
+            RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+            RRF_RT_REG_SZ,
+        },
         Threading::{CreateMutexW, CREATE_NO_WINDOW},
     },
     UI::{
@@ -47,6 +51,8 @@ const ID_SETTINGS: usize = 105;
 const ID_MOBILE: usize = 106;
 const ID_LIBRARY: usize = 107;
 const ID_BACKUP: usize = 108;
+const ID_RESTORE: usize = 109;
+const ID_STARTUP: usize = 110;
 const START_LIMIT: Duration = Duration::from_secs(25);
 const STOP_LIMIT: Duration = Duration::from_secs(15);
 
@@ -65,6 +71,74 @@ fn message(hwnd: HWND, text: &str, flags: u32) -> i32 {
 }
 pub fn show_error(text: &str) {
     message(null_mut(), text, MB_OK | MB_ICONERROR);
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "HamboneMediaServer";
+fn startup_enabled() -> Result<bool, String> {
+    let mut size = 0u32;
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(RUN_KEY).as_ptr(),
+            wide(RUN_VALUE).as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            null_mut(),
+            &mut size,
+        )
+    };
+    match code {
+        ERROR_SUCCESS => Ok(size > 0),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        _ => Err(format!(
+            "Could not inspect startup setting: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        )),
+    }
+}
+fn startup_set(exe: &std::path::Path, enabled: bool) -> Result<(), String> {
+    let code = if enabled {
+        if !exe.is_absolute() || !exe.is_file() {
+            return Err("Missing absolute HMS executable.".into());
+        }
+        let path = exe.to_str().ok_or("Executable path is not Unicode")?;
+        // Microsoft documents a 260-character Run value limit. The command
+        // contains only the current absolute executable, quoted, no arguments.
+        let command = format!("\"{path}\"");
+        if command.encode_utf16().count() > 260 || path.contains(['\"', '\r', '\n']) {
+            return Err(
+                "Move HMS.exe to a shorter local path before enabling launch at sign-in.".into(),
+            );
+        }
+        let value = wide(command);
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(RUN_KEY).as_ptr(),
+                wide(RUN_VALUE).as_ptr(),
+                REG_SZ,
+                value.as_ptr().cast(),
+                (value.len() * 2) as u32,
+            )
+        }
+    } else {
+        unsafe {
+            RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                wide(RUN_KEY).as_ptr(),
+                wide(RUN_VALUE).as_ptr(),
+            )
+        }
+    };
+    if code == ERROR_SUCCESS || (!enabled && code == ERROR_FILE_NOT_FOUND) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not change startup setting: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        ))
+    }
 }
 
 struct Handle(HANDLE);
@@ -646,6 +720,69 @@ impl Controller {
     fn show_status(&self, hwnd: HWND) {
         message(hwnd,&format!("{}\n\nDashboard: {}\n\nLocal settings: {}\nLocal server log: {}\n\nThe tray only controls the server it starts.",self.status,self.url,self.settings.display(),self.log.display()),MB_OK|MB_ICONINFORMATION);
     }
+    fn toggle_startup(&self, hwnd: HWND) {
+        let result = (|| -> Result<(), String> {
+            let enabled = startup_enabled()?;
+            let prompt = if enabled {
+                "Disable automatic launch at Windows sign-in for Hambone?"
+            } else {
+                "Start Hambone automatically when you sign in to Windows? This registers only this HMS.exe for your Windows user account. You can turn it off here at any time."
+            };
+            if message(hwnd, prompt, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
+                return Ok(());
+            }
+            startup_set(&self.server, !enabled)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            message(hwnd, &e, MB_OK | MB_ICONWARNING);
+        }
+    }
+    fn action(&mut self, hwnd: HWND, command: usize) {
+        // Both the tray menu and WM_COMMAND use the same action/eligibility checks.
+        let stopped = self.child.is_none() && !self.exit_requested;
+        match command {
+            ID_OPEN => self.open(hwnd),
+            ID_SETTINGS if stopped => self.setup(hwnd),
+            ID_MOBILE if self.settings.is_file() => {
+                if let Err(e) = crate::wizard::network_info(hwnd, &self.data) {
+                    message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                }
+            }
+            ID_LIBRARY if stopped && self.settings.is_file() => {
+                if let Err(e) = crate::wizard::add_library(hwnd, &self.data) {
+                    message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                }
+            }
+            ID_BACKUP if stopped && self.settings.is_file() => {
+                if let Err(e) = crate::wizard::backup(hwnd, &self.data) {
+                    message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                }
+            }
+            ID_RESTORE if stopped && self.settings.is_file() => {
+                match crate::wizard::restore(hwnd, &self.data) {
+                    Ok(true) => self.update(hwnd, Phase::Stopped, "Backup restored; start server"),
+                    Ok(false) => {}
+                    Err(e) => {
+                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                    }
+                }
+            }
+            ID_STARTUP if self.settings.is_file() && !self.exit_requested => {
+                self.toggle_startup(hwnd)
+            }
+            ID_START if stopped => self.start(hwnd, true),
+            ID_STOP
+                if matches!(self.phase, Phase::Starting | Phase::Running)
+                    && !self.exit_requested =>
+            {
+                self.stop(hwnd)
+            }
+            ID_STATUS => self.show_status(hwnd),
+            ID_EXIT => self.request_exit(hwnd),
+            _ => {}
+        }
+    }
     fn menu(&mut self, hwnd: HWND) {
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
@@ -686,6 +823,23 @@ impl Controller {
             "Back up database… (stopped)",
             self.child.is_none() && self.settings.is_file() && !self.exit_requested,
         );
+        append(
+            menu,
+            ID_RESTORE,
+            "Restore backup… (stopped)",
+            self.child.is_none() && self.settings.is_file() && !self.exit_requested,
+        );
+        let startup = startup_enabled();
+        append(
+            menu,
+            ID_STARTUP,
+            if startup.as_ref().is_ok_and(|v| *v) {
+                "Disable launch at sign-in…"
+            } else {
+                "Launch at sign-in…"
+            },
+            self.settings.is_file() && !self.exit_requested && startup.is_ok(),
+        );
         unsafe {
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }
@@ -721,30 +875,7 @@ impl Controller {
             ) as usize;
             DestroyMenu(menu);
             PostMessageW(hwnd, WM_NULL, 0, 0);
-            match command {
-                ID_OPEN => self.open(hwnd),
-                ID_SETTINGS => self.setup(hwnd),
-                ID_MOBILE => {
-                    if let Err(e) = crate::wizard::network_info(hwnd, &self.data) {
-                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
-                    }
-                }
-                ID_LIBRARY => {
-                    if let Err(e) = crate::wizard::add_library(hwnd, &self.data) {
-                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
-                    }
-                }
-                ID_BACKUP => {
-                    if let Err(e) = crate::wizard::backup(hwnd, &self.data) {
-                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
-                    }
-                }
-                ID_START => self.start(hwnd, true),
-                ID_STOP => self.stop(hwnd),
-                ID_STATUS => self.show_status(hwnd),
-                ID_EXIT => self.request_exit(hwnd),
-                _ => {}
-            }
+            self.action(hwnd, command);
         }
     }
 }
@@ -786,6 +917,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 WM_LBUTTONDBLCLK => c.open(hwnd),
                 _ => {}
             }
+            true
+        } else if msg == WM_COMMAND && l == 0 {
+            c.action(hwnd, w & 0xffff);
             true
         } else if msg == WM_CLOSE {
             c.request_exit(hwnd);

@@ -46,3 +46,26 @@ Windows service. Physical Windows tray appearance, firewall behavior, and
 iPhone certificate trust and Safari playback must be verified on the actual
 devices. The build includes a Windows GUI smoke test where an interactive
 Explorer notification area is available; a runner without one reports a skip.
+
+## Optional launch at Windows sign-in and safe recovery
+
+Hambone remains a portable single GUI executable, with no system service or
+installer required. The tray menu offers **Launch at sign-in…** and **Disable
+launch at sign-in…**. The app asks before changing the current Windows user's
+Run registry value; it never registers itself by default and never modifies
+another application's value or machine-wide settings. Move HMS.exe to its
+intended permanent folder before enabling this option. If you move it later,
+disable the old entry and enable the new location. Windows controls actual
+sign-in behavior ([Microsoft Run keys](https://learn.microsoft.com/windows/win32/setupapi/run-and-runonce-registry-keys)).
+
+When the server is stopped, choose **Back up database…** to save a new local
+snapshot. Choose **Restore backup…**, select your own Hambone SQLite backup,
+and review the explicit confirmation. The restore validates the staged database
+and the current media root and local administrator, clears sessions, keeps a
+verified private recovery snapshot of the current database, and replaces the
+active file only after closing the SQLite WAL. Existing launcher settings and
+media files remain unchanged; start the server explicitly, then sign in again.
+A backup for a different media root is rejected. If current data cannot be safely
+backed up, the operation fails without intentionally replacing it. Keep both the
+backup and recovery snapshot private. The same-volume replacement uses Rust's
+[documented file rename](https://doc.rust-lang.org/std/fs/fn.rename.html) semantics.
