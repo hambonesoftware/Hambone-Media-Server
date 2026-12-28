@@ -17,6 +17,13 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 binary = pathlib.Path(os.environ.get("HAMBONE_BIN", ROOT / "target/debug/hambone-media-server"))
 browser_path = os.environ.get("CHROMIUM_BIN")
+def capture(page, name):
+    if os.environ.get("HMS_VISUAL_DIR"):
+        directory = pathlib.Path(os.environ["HMS_VISUAL_DIR"])
+        directory.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(directory / (name + ".png")), animations="disabled")
+def fit(page):
+    assert page.evaluate("()=>document.documentElement.scrollWidth<=window.innerWidth+2"), page.viewport_size
 
 with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
     root = pathlib.Path(td)
@@ -36,9 +43,13 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                     "testsrc2=size=200x300:rate=1", "-frames:v", "1",
                     "-threads", "1", str(media / "Synthetic sample-poster.png")], check=True)
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=1","-frames:v","1","-threads","1",str(media/"Synthetic sample-fanart.png")],check=True)
+    shutil.copyfile(media/"Synthetic sample-fanart.png",media/"Dual audio source-fanart.png")
+    (media / "Fixture photo.png").write_bytes((media/"Synthetic sample-poster.png").read_bytes())
+    (media / "Synthetic sample.en.srt").write_text("1\n00:00:00,000 --> 00:00:03,000\nGenerated caption\n",encoding="utf-8")
     (media / "Synthetic sample.nfo").write_text(
         "<movie><title>Synthetic sample</title><year>2026</year><genre>Adventure</genre>"
-        "<plot>Our synthetic hero.</plot></movie>", encoding="utf-8")
+        "<plot>Our synthetic hero.</plot><mpaa>G</mpaa><director>Fixture Director</director></movie>", encoding="utf-8")
     password = secrets.token_urlsafe(20)
     child = pexpect.spawn(str(binary), ["--data-dir", str(data), "create-user",
                                       "--username", "admin", "--admin"],
@@ -71,8 +82,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=browser_path, headless=True,
                                                    args=["--no-sandbox"])
-            page = browser.new_page(viewport={"width": 1200, "height": 800})
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            errors=[];page.on("pageerror",lambda error:errors.append(str(error)))
             page.goto(url)
+            capture(page,"desktop-login-1440")
             page.locator("#username").fill("admin")
             page.locator("#password").fill("incorrect")
             page.get_by_role("button", name="Sign in").click()
@@ -87,6 +100,23 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.locator("#spotlight").wait_for()
             page.get_by_role("heading", name="Recently added", exact=True).wait_for()
             assert page.locator("#settings-panel").is_hidden()
+            expect(page.locator("#home-link")).to_have_attribute("aria-current","page")
+            expect(page.locator(".hero-picture")).to_be_visible()
+            page.locator(".hero-picture").evaluate("i=>i.decode()")
+            assert page.locator(".hero-picture").evaluate("i=>i.naturalWidth===640")
+            for width,height in [(1440,900),(768,1024),(390,844)]:
+                page.set_viewport_size({"width":width,"height":height});fit(page);page.evaluate("window.scrollTo(0,0)")
+                capture(page,f"desktop-home-{width}")
+            page.set_viewport_size({"width":1440,"height":900})
+            page.keyboard.press("/")
+            expect(page.locator("#search")).to_be_focused()
+            page.locator("#search").fill("not a fixture")
+            page.locator("#search").press("Enter")
+            expect(page.get_by_role("heading",name="Nothing found here yet")).to_be_visible()
+            page.get_by_role("button",name="Browse all media").click()
+            expect(page.locator("#media")).to_have_class("library grid-library")
+            page.locator("#home-link").click()
+            page.get_by_role("heading",name="Recently added",exact=True).wait_for()
             assert page.locator(".shelf-row").first.evaluate("e => getComputedStyle(e).gridAutoFlow") == "column"
             poster = page.locator(".item").filter(has=page.get_by_role("heading",name="Synthetic sample",exact=True)).first.locator(".poster")
             poster.wait_for()
@@ -103,6 +133,30 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             direct_card.get_by_role("button",name="Details for Synthetic sample").click()
             detail=page.locator("#media-detail")
             detail.get_by_text("Our synthetic hero.").wait_for()
+            detail.get_by_text("Fixture Director",exact=True).wait_for()
+            detail.locator(".detail-backdrop img").evaluate("i=>i.decode()")
+            capture(page,"desktop-detail-1440")
+            assert detail.get_by_role("button",name="Technical info").is_hidden()
+            detail.locator("summary").click()
+            detail.get_by_role("button",name="Technical info").click()
+            expect(page.locator("#technical-dialog")).to_be_visible()
+            expect(page.locator("#technical-info")).to_contain_text("vp8")
+            page.locator("#technical-close").click()
+            direct_card.get_by_role("button",name="Details for Synthetic sample").click()
+            detail.get_by_role("button",name="Add to collection").click()
+            expect(detail.get_by_role("button",name="✓ In selection")).to_be_disabled()
+            page.keyboard.press("Escape")
+            expect(detail).to_be_hidden()
+            page.locator("#collections-link").click()
+            page.locator("#collection-name").fill("Fixture collection")
+            page.get_by_role("button",name="Save collection").click()
+            expect(page.locator("#collection-list")).to_contain_text("Fixture collection · 1 items")
+            page.get_by_role("button",name="Edit selection").click()
+            expect(page.locator("#collection-selection")).to_contain_text("Synthetic sample")
+            assert page.locator("#collection-selection").get_by_role("button",name="Move up").is_disabled()
+            capture(page,"desktop-collections-1440")
+            page.locator("#settings-close").click()
+            direct_card.get_by_role("button",name="Details for Synthetic sample").click()
             detail.get_by_role("button", name="♡ Favorite", exact=True).click()
             detail.get_by_role("button", name="♥ Favorite", exact=True).wait_for()
             detail.get_by_role("button",name="Close details").click()
@@ -130,6 +184,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                 raise AssertionError(f"{label}: {video.evaluate('v=>({time:v.currentTime,duration:v.duration,ready:v.readyState,paused:v.paused,error:v.error?.message,network:v.networkState})')}")
             until(lambda: video.evaluate("v => v.readyState") >= 1, "video metadata did not load")
             assert subtitle_source_states and all(src is None for src in subtitle_source_states),subtitle_source_states
+            assert video.locator("track").count()>=1
+            assert page.locator("#now-playing").is_visible()
+            assert not page.locator("#playback-options").get_attribute("open")
             video.evaluate("v => v.play()")
             until(lambda: video.evaluate("v => v.currentTime") > .4, "video did not advance")
             video.evaluate("v => {v.currentTime=2.0}")
@@ -139,8 +196,13 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             direct_id=next(i["id"] for i in items if i["title"]=="Synthetic sample")
             dual_id=next(i["id"] for i in items if i["title"]=="Dual audio source")
             until(lambda: page.request.get(url+f"/api/media/{direct_id}/progress").json()["position_ms"] >= 1000, "progress not saved")
+            page.get_by_role("button",name="Close player").click()
             page.locator("#home-link").click()
             page.get_by_role("heading",name="Continue watching",exact=True).wait_for()
+            page.locator(".shelf").filter(has=page.get_by_role("heading",name="Continue watching")).get_by_role("button",name="Details for Synthetic sample").click()
+            detail.get_by_role("button",name="Resume",exact=True).wait_for()
+            expect(detail.get_by_role("button",name="Play from start")).to_be_visible()
+            detail.get_by_role("button",name="Close details").click()
             assert page.locator("progress.watch-progress").count() >= 1
             page.set_viewport_size({"width":390,"height":844})
             assert page.locator("#dashboard").evaluate("e => e.scrollWidth <= e.clientWidth+2")
@@ -177,9 +239,30 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             assert sorted(page.locator("#quality option").all_text_contents()) == ["1080p","360p","720p","Auto"]
             page.locator("#quality").select_option(label="1080p")
             page.get_by_role("button",name="Stop adaptive stream").click()
+            page.get_by_role("button",name="Close player").click()
+            page.locator("#settings-link").click()
+            page.locator("#admin-panel summary").click()
+            page.locator("#new-username").fill("viewer")
+            viewer_password=secrets.token_urlsafe(20)
+            page.locator("#new-password").fill(viewer_password)
+            page.get_by_role("button",name="Create account").click()
+            expect(page.locator("#accounts")).to_contain_text("viewer")
+            viewer=browser.new_page()
+            viewer.goto(url)
+            viewer.locator("#username").fill("viewer");viewer.locator("#password").fill(viewer_password)
+            viewer.get_by_role("button",name="Sign in").click()
+            viewer.locator("#settings-link").click()
+            expect(viewer.locator("#admin-panel")).to_be_hidden()
+            expect(viewer.locator("#scan")).to_be_hidden()
+            assert viewer.request.get(url+"/api/admin/users").status==403
+            viewer.get_by_role("button",name="Sign out").click();viewer.close()
+            capture(page,"desktop-settings-1440")
             page.get_by_role("button", name="Sign out").click()
             page.get_by_role("heading", name="Welcome back.").wait_for()
             assert page.request.get(url+"/api/media").status == 401
+            assert not errors,errors
+            for id in ["detail-body","technical-info","collection-list","accounts","sessions","media","spotlight"]:
+                assert page.locator("#"+id).inner_text()=="",id
             browser.close()
         print("PASS: actual loopback HTTP server, local login, scan, posters, spotlight, shelves, media details, responsive layout, progress, playback, selected-audio adaptive stream, logout")
     finally:
