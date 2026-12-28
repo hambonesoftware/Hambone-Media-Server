@@ -2,58 +2,474 @@
   "schema": 1,
   "groups": {
     "linux": [
-      {"id":"rust_linux","kind":"cargo","args":["test","--locked","--all-targets"],"required_tests":["paths_and_passwords","local_browser_session_and_origin_guards","multiple_libraries_family_permissions_metadata_and_collections","original_server_end_to_end","backup_restore_and_revoke","real_routes_enforce_media_access_and_local_sidecars","real_http_mocked_provider_and_permission_boundaries","real_ffmpeg_playback_when_explicitly_configured","real_hls_fixture_when_ffmpeg_configured","manifest_rejects_external_uris_and_hides_unlisted_files","login_limits_bound_attempts_and_recover","audio_stream_selection_is_type_checked","embedded_assets_are_complete_and_allowlisted"]},
-      {"id":"http","kind":"python","path":"tests/http_smoke.py"},
-      {"id":"tls","kind":"python","path":"tests/tls_smoke.py"},
-      {"id":"client","kind":"python","path":"tests/client_smoke.py"},
-      {"id":"lan_cert","kind":"python","path":"tests/lan_cert_smoke.py"},
-      {"id":"setup","kind":"python","path":"tests/setup_smoke.py"},
-      {"id":"tray_stop","kind":"python","path":"tests/tray_stop_smoke.py"},
-      {"id":"single_exe","kind":"python","path":"tests/single_exe_smoke.py"},
-      {"id":"ratings","kind":"python","path":"tests/ratings_smoke.py"},
-      {"id":"milestone","kind":"python","path":"tests/milestone_smoke.py"}
+      {
+        "id": "rust_linux",
+        "kind": "cargo",
+        "args": [
+          "test",
+          "--locked",
+          "--all-targets"
+        ],
+        "required_tests": [
+          "paths_and_passwords",
+          "local_browser_session_and_origin_guards",
+          "multiple_libraries_family_permissions_metadata_and_collections",
+          "original_server_end_to_end",
+          "backup_restore_and_revoke",
+          "real_routes_enforce_media_access_and_local_sidecars",
+          "real_http_mocked_provider_and_permission_boundaries",
+          "real_ffmpeg_playback_when_explicitly_configured",
+          "real_hls_fixture_when_ffmpeg_configured",
+          "manifest_rejects_external_uris_and_hides_unlisted_files",
+          "login_limits_bound_attempts_and_recover",
+          "audio_stream_selection_is_type_checked",
+          "embedded_assets_are_complete_and_allowlisted"
+        ]
+      },
+      {
+        "id": "http",
+        "kind": "python",
+        "path": "tests/http_smoke.py"
+      },
+      {
+        "id": "tls",
+        "kind": "python",
+        "path": "tests/tls_smoke.py"
+      },
+      {
+        "id": "client",
+        "kind": "python",
+        "path": "tests/client_smoke.py"
+      },
+      {
+        "id": "lan_cert",
+        "kind": "python",
+        "path": "tests/lan_cert_smoke.py"
+      },
+      {
+        "id": "setup",
+        "kind": "python",
+        "path": "tests/setup_smoke.py"
+      },
+      {
+        "id": "tray_stop",
+        "kind": "python",
+        "path": "tests/tray_stop_smoke.py"
+      },
+      {
+        "id": "single_exe",
+        "kind": "python",
+        "path": "tests/single_exe_smoke.py"
+      },
+      {
+        "id": "ratings",
+        "kind": "python",
+        "path": "tests/ratings_smoke.py"
+      },
+      {
+        "id": "milestone",
+        "kind": "python",
+        "path": "tests/milestone_smoke.py"
+      },
+      {
+        "id": "upgrade",
+        "kind": "python",
+        "path": "tests/upgrade_smoke.py"
+      }
     ],
     "windows": [
-      {"id":"rust_windows","kind":"cargo","args":["test","--locked","--all-targets"],"required_tests":["config_file_produces_only_loopback_server_arguments","private_https_args_never_allow_public_or_plaintext_lan","wizard_bom_empty_tools_and_defaults","gui_setup_preserves_admin_and_never_serializes_password"]},
-      {"id":"windows_gui","kind":"python","path":"tests/windows_gui_smoke.py"}
+      {
+        "id": "rust_windows",
+        "kind": "cargo",
+        "args": [
+          "test",
+          "--locked",
+          "--all-targets"
+        ],
+        "required_tests": [
+          "config_file_produces_only_loopback_server_arguments",
+          "private_https_args_never_allow_public_or_plaintext_lan",
+          "wizard_bom_empty_tools_and_defaults",
+          "gui_setup_preserves_admin_and_never_serializes_password"
+        ]
+      },
+      {
+        "id": "windows_gui",
+        "kind": "python",
+        "path": "tests/windows_gui_smoke.py"
+      }
     ],
     "browser": [
-      {"id":"desktop_browser","kind":"python","path":"tests/browser_smoke.py"},
-      {"id":"mobile_browser","kind":"python","path":"tests/pwa_browser_smoke.py"}
+      {
+        "id": "desktop_browser",
+        "kind": "python",
+        "path": "tests/browser_smoke.py"
+      },
+      {
+        "id": "mobile_browser",
+        "kind": "python",
+        "path": "tests/pwa_browser_smoke.py"
+      }
     ]
   },
-  "features":[
-    {"id":"native_bootstrap","domain":"Windows","title":"Password-only graphical first run; native folder picker; persisted setup; auto-scan; one GUI executable and owned tray lifecycle","state":"covered","evidence":["windows_gui","setup","single_exe","tray_stop","rust_windows"]},
-    {"id":"native_lifecycle","domain":"Windows","title":"Upgrade keeping settings, multiple library selection, start at login and uninstall/recovery acceptance","state":"gap","evidence":["windows_gui","setup"],"remaining":"Exercise real native tray actions, existing-install upgrade and recovery; explicitly test installer/startup if offered."},
-    {"id":"local_identity","domain":"Identity","title":"Local admin/viewer login, wrong-password denial, password change, session expiry and revocation, API role separation","state":"covered","evidence":["rust_linux","http","tls","desktop_browser","mobile_browser"]},
-    {"id":"family","domain":"Identity","title":"Per-library grants and strict recognized ratings, unknown denial and immediate privilege revocation across protected content","state":"covered","evidence":["rust_linux","ratings","milestone"]},
-    {"id":"family_gui","domain":"Identity","title":"Admin and viewer graphical profile/account/session-management workflows, rating visibility and errors","state":"gap","evidence":["ratings","rust_linux"],"remaining":"Add a real GUI E2E scenario for creation, restriction, switch and session revocation."},
-    {"id":"network_security","domain":"Security","title":"Local-only default, explicit private HTTPS, non-public binding, exact hosts/origins, secure cookies, login rate limiting, path escape denial","state":"covered","evidence":["rust_linux","tls","lan_cert","client"]},
-    {"id":"private_cache","domain":"Security","title":"No protected data in service worker cache; private routes deny after logout/restriction; package has exact static allowlist","state":"covered","evidence":["client","mobile_browser","ratings","milestone","rust_linux"]},
-    {"id":"catalog","domain":"Library","title":"Multiple non-overlapping media roots, stable IDs, read-only scan, missing/error safety, local metadata-aware search and kind pagination","state":"covered","evidence":["rust_linux","http","mobile_browser","setup"]},
-    {"id":"catalog_quality","domain":"Library","title":"Rich movie/series grouping and episodes, genres and sort/filter across complete catalog, incremental updates and duplicate handling","state":"gap","evidence":["mobile_browser","rust_linux"],"remaining":"Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior."},
-    {"id":"metadata_local","domain":"Metadata","title":"Local JSON/NFO/manual metadata priority, safe artwork and backdrops, local ratings, subtitles","state":"covered","evidence":["rust_linux","http","ratings","desktop_browser","mobile_browser"]},
-    {"id":"metadata_online","domain":"Metadata","title":"Opt-in official TMDB movie/TV lookup, exact automatic match, manual ambiguity review, caching, credential/privacy and authorization boundaries (synthetic provider)","state":"covered","evidence":["rust_linux"]},
-    {"id":"metadata_gui","domain":"Metadata","title":"Graphical enable/disable, manual candidate approval, bounded progress/stop, local fallback and error states","state":"gap","evidence":["rust_linux"],"remaining":"Exercise the actual GUI through a test-only provider seam; never require or include a production token."},
-    {"id":"navigation","domain":"Browse","title":"Cinematic home, posters and details, recent/resume/favorites, search; layout fits desktop and mobile","state":"covered","evidence":["desktop_browser","mobile_browser"]},
-    {"id":"premium_ui","domain":"Browse","title":"Consistent premium desktop/tablet/phone experience, accessible navigation, empty/busy/error states, tested screenshots","state":"gap","evidence":["desktop_browser","mobile_browser"],"remaining":"Review generated fixture screenshots and add keyboard/focus/touch, loading, error and empty states at critical widths."},
-    {"id":"collections","domain":"Browse","title":"Per-user favorites, saved progress and private ordered collections API; collection edit/create/order/play/delete GUI","state":"gap","evidence":["rust_linux","http","desktop_browser","mobile_browser"],"remaining":"End-to-end collection creator, edit, order, playback and deletion in user-facing GUI."},
-    {"id":"direct","domain":"Playback","title":"Authenticated original file range and real browser playback, seek, progress and resume","state":"covered","evidence":["rust_linux","http","desktop_browser","mobile_browser"]},
-    {"id":"conversion","domain":"Playback","title":"Real 720p/1080p CPU conversion and prepared 360/720/1080p adaptive streams, selected audio, quality controls, cancellation and authorization","state":"covered","evidence":["rust_linux","http","milestone","desktop_browser","mobile_browser"]},
-    {"id":"playback_latency","domain":"Playback","title":"Low-latency adaptive startup and safe recovery; no all-renditions wait on long source","state":"gap","evidence":["rust_linux","http"],"remaining":"Start a validated playable stream before entire long fixture completes, preserve cancellation, seeks and fallback; measure."},
-    {"id":"captions","domain":"Playback","title":"Safe local and embedded UTF-8 subtitles, selected audio, time-offset and language support","state":"covered","evidence":["rust_linux","http","milestone","desktop_browser","mobile_browser"]},
-    {"id":"player_quality","domain":"Playback","title":"Polished unified player with subtitle choice, error/fallback and keyboard/media controls, audio quality choice, chapter support where advertised","state":"gap","evidence":["desktop_browser","mobile_browser"],"remaining":"Test player state transitions, unsupported format, recovery, selection and any chapter integration."},
-    {"id":"music_photos","domain":"Media","title":"Music artist/album/track navigation, playback queue/shuffle/repeat, photo albums/slideshow and original image retrieval","state":"gap","evidence":["rust_linux","http"],"remaining":"Complete grouped music and photo experience and real generated audio/photo E2E playback."},
-    {"id":"ops","domain":"Administration","title":"SQLite backup/restore integrity and session reset, diagnostics, scan status, graceful shutdown","state":"covered","evidence":["rust_linux","setup","single_exe","tray_stop"]},
-    {"id":"admin_gui","domain":"Administration","title":"Clear graphical admin, library operations, diagnostics, health, backup/recovery and helpful failure states","state":"gap","evidence":["windows_gui","setup"],"remaining":"Cover admin workflows with real Windows/browser UI and preserve private backup safety."},
-    {"id":"migration","domain":"Maintenance","title":"0.7 database/config upgrade preserving users, metadata, collections and resume, migration rollback/recovery","state":"gap","evidence":["rust_linux","setup"],"remaining":"Run an actual prior-version fixture migration and check all retained state."},
-    {"id":"performance","domain":"Maintenance","title":"Measured fixture scan, search pagination, responsive navigation and time-to-first-frame with documented thresholds","state":"gap","evidence":["desktop_browser","mobile_browser"],"remaining":"Add reproducible benchmark evidence without arbitrary claims on real hardware."},
-    {"id":"installation_pwa","domain":"Client","title":"Separate source-pinned mobile PWA, same-origin private install and explicit HTTPS, responsive playback and shell-only offline","state":"covered","evidence":["client","lan_cert","mobile_browser","windows_gui"]},
-    {"id":"gpu_actual","domain":"Device-dependent","title":"Real GPU/HDR/driver support and physical 1080p performance","state":"conditional","evidence":["rust_linux"],"remaining":"Actual GPU and HDR verification needs specific hardware/driver; don't advertise untested profiles or HDR."},
-    {"id":"phone_actual","domain":"Device-dependent","title":"Physical iPhone/iPad Safari and real Windows PC acceptance","state":"conditional","evidence":["windows_gui","mobile_browser","lan_cert"],"remaining":"Interactive CI and Chromium are not physical PC/iOS Safari; provide an explicit final acceptance checklist."},
-    {"id":"tmdb_actual","domain":"Device-dependent","title":"Live TMDB API requests using owner's legitimate token","state":"conditional","evidence":["rust_linux"],"remaining":"Synthetic responses only until owner enters token locally; never put account credentials in tests or logs."},
-    {"id":"casting_offline_remote","domain":"Device-dependent","title":"Casting/sync, offline user-approved download with quota, optional remote connectivity","state":"gap","evidence":[],"remaining":"Assess client platform and secure implementation; do not claim unimplemented or unverifiable features. No public binding or router changes."},
-    {"id":"tv_dvr","domain":"Excluded","title":"Live TV/DVR","state":"excluded","evidence":[],"remaining":"Explicitly excluded by Harley."},
-    {"id":"ipa","domain":"Excluded","title":"Native iOS IPA","state":"excluded","evidence":[],"remaining":"Use installable PWA, not sideloaded IPA."}
+  "features": [
+    {
+      "id": "native_bootstrap",
+      "domain": "Windows",
+      "title": "Password-only graphical first run; native folder picker; persisted setup; auto-scan; one GUI executable and owned tray lifecycle",
+      "state": "covered",
+      "evidence": [
+        "windows_gui",
+        "setup",
+        "single_exe",
+        "tray_stop",
+        "rust_windows"
+      ]
+    },
+    {
+      "id": "native_lifecycle",
+      "domain": "Windows",
+      "title": "Upgrade keeping settings, multiple library selection, start at login and uninstall/recovery acceptance",
+      "state": "gap",
+      "evidence": [
+        "windows_gui",
+        "setup"
+      ],
+      "remaining": "Exercise real native tray actions, existing-install upgrade and recovery; explicitly test installer/startup if offered."
+    },
+    {
+      "id": "local_identity",
+      "domain": "Identity",
+      "title": "Local admin/viewer login, wrong-password denial, password change, session expiry and revocation, API role separation",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "tls",
+        "desktop_browser",
+        "mobile_browser"
+      ]
+    },
+    {
+      "id": "family",
+      "domain": "Identity",
+      "title": "Per-library grants and strict recognized ratings, unknown denial and immediate privilege revocation across protected content",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "ratings",
+        "milestone"
+      ]
+    },
+    {
+      "id": "family_gui",
+      "domain": "Identity",
+      "title": "Admin and viewer graphical profile/account/session-management workflows, rating visibility and errors",
+      "state": "gap",
+      "evidence": [
+        "ratings",
+        "rust_linux"
+      ],
+      "remaining": "Add a real GUI E2E scenario for creation, restriction, switch and session revocation."
+    },
+    {
+      "id": "network_security",
+      "domain": "Security",
+      "title": "Local-only default, explicit private HTTPS, non-public binding, exact hosts/origins, secure cookies, login rate limiting, path escape denial",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "tls",
+        "lan_cert",
+        "client"
+      ]
+    },
+    {
+      "id": "private_cache",
+      "domain": "Security",
+      "title": "No protected data in service worker cache; private routes deny after logout/restriction; package has exact static allowlist",
+      "state": "covered",
+      "evidence": [
+        "client",
+        "mobile_browser",
+        "ratings",
+        "milestone",
+        "rust_linux"
+      ]
+    },
+    {
+      "id": "catalog",
+      "domain": "Library",
+      "title": "Multiple non-overlapping media roots, stable IDs, read-only scan, missing/error safety, local metadata-aware search and kind pagination",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "mobile_browser",
+        "setup"
+      ]
+    },
+    {
+      "id": "catalog_quality",
+      "domain": "Library",
+      "title": "Rich movie/series grouping and episodes, genres and sort/filter across complete catalog, incremental updates and duplicate handling",
+      "state": "gap",
+      "evidence": [
+        "mobile_browser",
+        "rust_linux"
+      ],
+      "remaining": "Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior."
+    },
+    {
+      "id": "metadata_local",
+      "domain": "Metadata",
+      "title": "Local JSON/NFO/manual metadata priority, safe artwork and backdrops, local ratings, subtitles",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "ratings",
+        "desktop_browser",
+        "mobile_browser"
+      ]
+    },
+    {
+      "id": "metadata_online",
+      "domain": "Metadata",
+      "title": "Opt-in official TMDB movie/TV lookup, exact automatic match, manual ambiguity review, caching, credential/privacy and authorization boundaries (synthetic provider)",
+      "state": "covered",
+      "evidence": [
+        "rust_linux"
+      ]
+    },
+    {
+      "id": "metadata_gui",
+      "domain": "Metadata",
+      "title": "Graphical enable/disable, manual candidate approval, bounded progress/stop, local fallback and error states",
+      "state": "gap",
+      "evidence": [
+        "rust_linux"
+      ],
+      "remaining": "Exercise the actual GUI through a test-only provider seam; never require or include a production token."
+    },
+    {
+      "id": "navigation",
+      "domain": "Browse",
+      "title": "Cinematic home, posters and details, recent/resume/favorites, search; layout fits desktop and mobile",
+      "state": "covered",
+      "evidence": [
+        "desktop_browser",
+        "mobile_browser"
+      ]
+    },
+    {
+      "id": "premium_ui",
+      "domain": "Browse",
+      "title": "Consistent premium desktop/tablet/phone experience, accessible navigation, empty/busy/error states, tested screenshots",
+      "state": "gap",
+      "evidence": [
+        "desktop_browser",
+        "mobile_browser"
+      ],
+      "remaining": "Review generated fixture screenshots and add keyboard/focus/touch, loading, error and empty states at critical widths."
+    },
+    {
+      "id": "collections",
+      "domain": "Browse",
+      "title": "Per-user favorites, saved progress and private ordered collections API; collection edit/create/order/play/delete GUI",
+      "state": "gap",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "desktop_browser",
+        "mobile_browser"
+      ],
+      "remaining": "End-to-end collection creator, edit, order, playback and deletion in user-facing GUI."
+    },
+    {
+      "id": "direct",
+      "domain": "Playback",
+      "title": "Authenticated original file range and real browser playback, seek, progress and resume",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "desktop_browser",
+        "mobile_browser"
+      ]
+    },
+    {
+      "id": "conversion",
+      "domain": "Playback",
+      "title": "Real 720p/1080p CPU conversion and prepared 360/720/1080p adaptive streams, selected audio, quality controls, cancellation and authorization",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "milestone",
+        "desktop_browser",
+        "mobile_browser"
+      ]
+    },
+    {
+      "id": "playback_latency",
+      "domain": "Playback",
+      "title": "Low-latency adaptive startup and safe recovery; no all-renditions wait on long source",
+      "state": "gap",
+      "evidence": [
+        "rust_linux",
+        "http"
+      ],
+      "remaining": "Start a validated playable stream before entire long fixture completes, preserve cancellation, seeks and fallback; measure."
+    },
+    {
+      "id": "captions",
+      "domain": "Playback",
+      "title": "Safe local and embedded UTF-8 subtitles, selected audio, time-offset and language support",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "http",
+        "milestone",
+        "desktop_browser",
+        "mobile_browser"
+      ]
+    },
+    {
+      "id": "player_quality",
+      "domain": "Playback",
+      "title": "Polished unified player with subtitle choice, error/fallback and keyboard/media controls, audio quality choice, chapter support where advertised",
+      "state": "gap",
+      "evidence": [
+        "desktop_browser",
+        "mobile_browser"
+      ],
+      "remaining": "Test player state transitions, unsupported format, recovery, selection and any chapter integration."
+    },
+    {
+      "id": "music_photos",
+      "domain": "Media",
+      "title": "Music artist/album/track navigation, playback queue/shuffle/repeat, photo albums/slideshow and original image retrieval",
+      "state": "gap",
+      "evidence": [
+        "rust_linux",
+        "http"
+      ],
+      "remaining": "Complete grouped music and photo experience and real generated audio/photo E2E playback."
+    },
+    {
+      "id": "ops",
+      "domain": "Administration",
+      "title": "SQLite backup/restore integrity and session reset, diagnostics, scan status, graceful shutdown",
+      "state": "covered",
+      "evidence": [
+        "rust_linux",
+        "setup",
+        "single_exe",
+        "tray_stop"
+      ]
+    },
+    {
+      "id": "admin_gui",
+      "domain": "Administration",
+      "title": "Clear graphical admin, library operations, diagnostics, health, backup/recovery and helpful failure states",
+      "state": "gap",
+      "evidence": [
+        "windows_gui",
+        "setup"
+      ],
+      "remaining": "Cover admin workflows with real Windows/browser UI and preserve private backup safety."
+    },
+    {
+      "id": "migration",
+      "domain": "Maintenance",
+      "title": "0.7 database/config upgrade preserving users, metadata, collections and resume, migration rollback/recovery",
+      "state": "gap",
+      "evidence": [
+        "rust_linux",
+        "setup",
+        "upgrade"
+      ],
+      "remaining": "Actual prior-binary migration and backup/restore test is written; require green on the fully integrated candidate before closing."
+    },
+    {
+      "id": "performance",
+      "domain": "Maintenance",
+      "title": "Measured fixture scan, search pagination, responsive navigation and time-to-first-frame with documented thresholds",
+      "state": "gap",
+      "evidence": [
+        "desktop_browser",
+        "mobile_browser"
+      ],
+      "remaining": "Add reproducible benchmark evidence without arbitrary claims on real hardware."
+    },
+    {
+      "id": "installation_pwa",
+      "domain": "Client",
+      "title": "Separate source-pinned mobile PWA, same-origin private install and explicit HTTPS, responsive playback and shell-only offline",
+      "state": "covered",
+      "evidence": [
+        "client",
+        "lan_cert",
+        "mobile_browser",
+        "windows_gui"
+      ]
+    },
+    {
+      "id": "gpu_actual",
+      "domain": "Device-dependent",
+      "title": "Real GPU/HDR/driver support and physical 1080p performance",
+      "state": "conditional",
+      "evidence": [
+        "rust_linux"
+      ],
+      "remaining": "Actual GPU and HDR verification needs specific hardware/driver; don't advertise untested profiles or HDR."
+    },
+    {
+      "id": "phone_actual",
+      "domain": "Device-dependent",
+      "title": "Physical iPhone/iPad Safari and real Windows PC acceptance",
+      "state": "conditional",
+      "evidence": [
+        "windows_gui",
+        "mobile_browser",
+        "lan_cert"
+      ],
+      "remaining": "Interactive CI and Chromium are not physical PC/iOS Safari; provide an explicit final acceptance checklist."
+    },
+    {
+      "id": "tmdb_actual",
+      "domain": "Device-dependent",
+      "title": "Live TMDB API requests using owner's legitimate token",
+      "state": "conditional",
+      "evidence": [
+        "rust_linux"
+      ],
+      "remaining": "Synthetic responses only until owner enters token locally; never put account credentials in tests or logs."
+    },
+    {
+      "id": "casting_offline_remote",
+      "domain": "Device-dependent",
+      "title": "Casting/sync, offline user-approved download with quota, optional remote connectivity",
+      "state": "gap",
+      "evidence": [],
+      "remaining": "Assess client platform and secure implementation; do not claim unimplemented or unverifiable features. No public binding or router changes."
+    },
+    {
+      "id": "tv_dvr",
+      "domain": "Excluded",
+      "title": "Live TV/DVR",
+      "state": "excluded",
+      "evidence": [],
+      "remaining": "Explicitly excluded by Harley."
+    },
+    {
+      "id": "ipa",
+      "domain": "Excluded",
+      "title": "Native iOS IPA",
+      "state": "excluded",
+      "evidence": [],
+      "remaining": "Use installable PWA, not sideloaded IPA."
+    }
   ]
 }

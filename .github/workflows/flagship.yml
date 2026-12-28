@@ -28,10 +28,22 @@ jobs:
           sudo apt-get install -y ffmpeg
           python3 -m pip install pexpect
       - run: cargo build --locked --release
+      - name: Checkout known-good 0.7 for actual upgrade test
+        uses: actions/checkout@v4
+        with:
+          ref: 9195c15ef482588f1288466961d12cc04f2d4ffb
+          path: previous-release
+      - name: Build previous-version fixture executable
+        working-directory: previous-release
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/previous-target
+        run: cargo build --locked --release --bin hambone-media-server
       - name: Run full real-media and security acceptance
         env:
           HAMBONE_BIN: ${{ github.workspace }}/target/release/hambone-media-server
           HMS_BIN: ${{ github.workspace }}/target/release/HMS
+          HAMBONE_PREVIOUS_BIN: ${{ github.workspace }}/previous-target/release/hambone-media-server
+          HAMBONE_PREVIOUS_SOURCE: ${{ github.workspace }}/previous-release
         run: python3 tests/flagship_gate.py run linux --report evidence/report.json
       - uses: actions/upload-artifact@v4
         if: always()
