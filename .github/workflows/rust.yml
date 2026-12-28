@@ -25,6 +25,7 @@ jobs:
         env:
           HAMBONE_BIN: ${{ github.workspace }}/target/release/hambone-media-server
           HAMBONE_TEST_FFMPEG: /usr/bin/ffmpeg
+          HMS_BIN: ${{ github.workspace }}/target/release/HMS
         run: |
           cargo test --locked real_ffmpeg_playback_when_explicitly_configured
           python3 tests/http_smoke.py
@@ -33,15 +34,20 @@ jobs:
           python3 tests/lan_cert_smoke.py
           python3 tests/setup_smoke.py
           python3 tests/tray_stop_smoke.py
+          python3 tests/single_exe_smoke.py
           python3 tests/ratings_smoke.py
           python3 tests/milestone_smoke.py
+      - name: Smoke native GUI on interactive Windows runner
+        if: runner.os == 'Windows'
+        env:
+          HMS_BIN: ${{ github.workspace }}/target/release/HMS.exe
+        run: python tests/windows_gui_smoke.py
       - name: Stage Windows package
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist
-          Copy-Item target/release/hambone-media-server.exe,target/release/hambone-media-tray.exe,windows/Start-Hambone.ps1,windows/Start-Hambone.cmd,windows/Start-Hambone-LAN.ps1,windows/Start-Hambone-LAN.cmd,README.md -Destination dist
-          if (Test-Path -LiteralPath client/index.html) { Copy-Item -Recurse -LiteralPath client -Destination dist/client }
+          Copy-Item target/release/HMS.exe,README.md -Destination dist
           New-Item -ItemType Directory -Path dist/docs
           Copy-Item docs/*.md -Destination dist/docs
           New-Item -ItemType Directory -Path dist/licenses

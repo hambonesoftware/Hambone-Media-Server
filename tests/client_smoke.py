@@ -24,6 +24,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-client-smoke-") as td:
         release=ROOT/"client"/name
         (client/name).write_bytes(release.read_bytes() if release.is_file() else body)
     (client/"private.txt").write_text("Not publicly accessible")
+    # Place a deliberately incomplete adjacent package beside the executable.
+    # Built-in client must ignore it; explicit override is kept under a different path.
+    override=root/"explicit-client";shutil.copytree(client,override)
+    (client/"index.html").write_text("Unreviewed adjacent asset")
     password=secrets.token_urlsafe(20)
     child=pexpect.spawn(str(executable),["--data-dir",str(data),"create-user","--username","client_admin","--admin"],encoding="utf-8",timeout=30)
     child.expect("Local password");child.sendline(password);child.expect("Confirm password");child.sendline(password)
@@ -35,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-client-smoke-") as td:
         with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
         origin=f"{'https' if tls else 'http'}://127.0.0.1:{port}"
         cmd=[str(executable),"--data-dir",str(data),"serve","--media-root",str(media),"--port",str(port)]
-        if tls:cmd+=["--tls-cert",str(cert),"--tls-key",str(key),"--host","127.0.0.1","--client-dir",str(client)]
+        if tls:cmd+=["--tls-cert",str(cert),"--tls-key",str(key),"--host","127.0.0.1","--client-dir",str(override)]
         server=subprocess.Popen(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         def request(path,method="GET",body=None,extra=None):
             connection=http.client.HTTPSConnection("127.0.0.1",port,context=context,timeout=10) if tls else http.client.HTTPConnection("127.0.0.1",port,timeout=10)
@@ -55,14 +59,14 @@ with tempfile.TemporaryDirectory(prefix="hambone-client-smoke-") as td:
             else:raise RuntimeError("server did not start")
             assert request("/client")[0]==307 and request("/client")[1]["location"]=="/client/"
             status,h,body=request("/client/")
-            assert status==200 and body==(client/"index.html").read_bytes()
+            assert status==200 and body==(override/"index.html").read_bytes()
             assert h["content-type"]=="text/html; charset=utf-8"
             assert "manifest-src 'self'" in h["content-security-policy"]
             assert "worker-src 'self'" in h["content-security-policy"]
             for name,(mime,_) in assets.items():
                 status,h,body=request("/client/"+name)
                 assert status==200 and h["content-type"]==mime,(name,h)
-                assert body==(client/name).read_bytes()
+                assert body==(override/name).read_bytes()
                 assert h["cache-control"]=="no-store" and h["x-content-type-options"]=="nosniff"
                 if name=="sw.js":assert h["service-worker-allowed"]=="/client/"
                 else:assert "service-worker-allowed" not in h
@@ -85,4 +89,4 @@ with tempfile.TemporaryDirectory(prefix="hambone-client-smoke-") as td:
             server.terminate()
             try:server.wait(timeout=10)
             except subprocess.TimeoutExpired:server.kill();server.wait(timeout=10)
-    print("PASS: packaged and explicit mobile shell, exact allowlist/MIME/scope/no-store, trusted HTTPS and same-origin cookie auth; API remains protected")
+    print("PASS: embedded and explicit mobile shell; ignored adjacent unreviewed asset, exact allowlist/MIME/scope/no-store, trusted HTTPS and same-origin cookie auth; API remains protected")

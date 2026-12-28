@@ -11,6 +11,14 @@ pub struct Settings {
     media: PathBuf,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_bind")]
+    pub bind: std::net::IpAddr,
+    #[serde(default, rename = "tlsCert")]
+    pub tls_cert: Option<PathBuf>,
+    #[serde(default, rename = "tlsKey")]
+    pub tls_key: Option<PathBuf>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
     #[serde(default)]
     ffmpeg: Option<PathBuf>,
     #[serde(default)]
@@ -19,6 +27,9 @@ pub struct Settings {
     encoder: String,
     #[serde(default, rename = "scanInterval")]
     scan_interval: u32,
+}
+pub fn default_bind() -> std::net::IpAddr {
+    std::net::Ipv4Addr::LOCALHOST.into()
 }
 pub fn default_port() -> u16 {
     8096
@@ -48,6 +59,17 @@ impl Settings {
         if value.port == 0 {
             return Err("Configured port must be 1-65535.".into());
         }
+        if value.bind == default_bind() {
+            if value.tls_cert.is_some() || value.tls_key.is_some() || !value.hosts.is_empty() {
+                return Err("Local-only GUI config must not include TLS settings.".into());
+            }
+        } else if !matches!(value.bind,std::net::IpAddr::V4(ip) if ip.is_private())
+            || value.tls_cert.is_none()
+            || value.tls_key.is_none()
+            || value.hosts != vec![value.bind.to_string()]
+        {
+            return Err("Private LAN GUI settings require a private IPv4 address and exact matching TLS host.".into());
+        }
         // PowerShell wizard writes empty strings when optional tool paths are skipped.
         if value
             .ffmpeg
@@ -74,8 +96,11 @@ impl Settings {
         Ok(value)
     }
     pub fn select_available_port(&mut self, path: &Path) -> Result<(), String> {
-        if std::net::TcpListener::bind(("127.0.0.1", self.port)).is_ok() {
+        if std::net::TcpListener::bind((self.bind, self.port)).is_ok() {
             return Ok(());
+        }
+        if !self.bind.is_loopback() {
+            return Err("Private LAN port is occupied. Choose another port in Settings.".into());
         }
         // Probe a free IPv4 loopback port; the actual server must bind it
         // independently, so a race still fails safely without touching listeners.
@@ -148,11 +173,43 @@ impl Settings {
         // Explicit bind guarantees this companion never expands exposure.
         args.extend([
             "--bind".into(),
-            "127.0.0.1".into(),
+            self.bind.to_string().into(),
             "--port".into(),
             self.port.to_string().into(),
         ]);
+        if let (Some(cert), Some(key)) = (&self.tls_cert, &self.tls_key) {
+            if !cert.is_absolute() || !key.is_absolute() || !cert.is_file() || !key.is_file() {
+                return Err("Private LAN certificate/key must be existing absolute files.".into());
+            }
+            args.extend([
+                "--tls-cert".into(),
+                cert.as_os_str().to_owned(),
+                "--tls-key".into(),
+                key.as_os_str().to_owned(),
+            ]);
+            for host in &self.hosts {
+                args.extend(["--host".into(), host.into()]);
+            }
+        }
         Ok(args)
+    }
+    pub fn root_ca(&self) -> Option<PathBuf> {
+        self.tls_cert
+            .as_ref()?
+            .parent()
+            .map(|p| p.join("hambone-root.cer"))
+    }
+    pub fn url(&self) -> String {
+        format!(
+            "{}://{}:{}/",
+            if self.tls_cert.is_some() {
+                "https"
+            } else {
+                "http"
+            },
+            self.bind,
+            self.port
+        )
     }
 }
 #[cfg(test)]
@@ -207,6 +264,51 @@ mod tests {
             .windows(2)
             .any(|pair| pair[0] == "--scan-interval-minutes" && pair[1] == "15"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn private_https_args_never_allow_public_or_plaintext_lan() {
+        let dir = tempfile::tempdir().unwrap();
+        let cert = dir.path().join("server-chain.pem");
+        let key = dir.path().join("server-key.pem");
+        std::fs::write(&cert, "fixture").unwrap();
+        std::fs::write(&key, "fixture").unwrap();
+        let make = |bind: &str,
+                    hosts: Vec<&str>,
+                    cert_value: Option<&Path>,
+                    key_value: Option<&Path>| serde_json::json!({"media":dir.path(),"bind":bind,"port":8443,"tlsCert":cert_value,"tlsKey":key_value,"hosts":hosts});
+        let settings = Settings::parse(
+            make(
+                "192.168.1.50",
+                vec!["192.168.1.50"],
+                Some(&cert),
+                Some(&key),
+            )
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let args = settings.args(dir.path()).unwrap();
+        assert!(args
+            .windows(2)
+            .any(|v| v[0] == "--bind" && v[1] == "192.168.1.50"));
+        assert!(args
+            .windows(2)
+            .any(|v| v[0] == "--host" && v[1] == "192.168.1.50"));
+        assert!(args
+            .windows(2)
+            .any(|v| v[0] == "--tls-cert" && v[1] == cert.as_os_str()));
+        assert_eq!(settings.url(), "https://192.168.1.50:8443/");
+        assert_eq!(
+            settings.root_ca(),
+            Some(dir.path().join("hambone-root.cer"))
+        );
+        for bad in [
+            make("192.168.1.50", vec![], None, None),
+            make("8.8.8.8", vec!["8.8.8.8"], Some(&cert), Some(&key)),
+            make("192.168.1.50", vec!["*"], Some(&cert), Some(&key)),
+        ] {
+            assert!(Settings::parse(bad.to_string().as_bytes()).is_err());
+        }
     }
     #[test]
     fn wizard_bom_empty_tools_and_defaults() {

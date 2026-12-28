@@ -4,9 +4,8 @@ use std::{
     cell::RefCell,
     ffi::{c_void, OsStr},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
     mem::{size_of, zeroed},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{IpAddr, TcpListener},
     os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -25,7 +24,7 @@ use windows_sys::Win32::{
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         LibraryLoader::GetModuleHandleW,
-        Threading::{CreateMutexW, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW},
+        Threading::{CreateMutexW, CREATE_NO_WINDOW},
     },
     UI::{
         Shell::{
@@ -44,6 +43,10 @@ const ID_START: usize = 101;
 const ID_STOP: usize = 102;
 const ID_STATUS: usize = 103;
 const ID_EXIT: usize = 104;
+const ID_SETTINGS: usize = 105;
+const ID_MOBILE: usize = 106;
+const ID_LIBRARY: usize = 107;
+const ID_BACKUP: usize = 108;
 const START_LIMIT: Duration = Duration::from_secs(25);
 const STOP_LIMIT: Duration = Duration::from_secs(15);
 
@@ -200,6 +203,9 @@ enum Phase {
 struct Controller {
     server: PathBuf,
     port: u16,
+    bind: IpAddr,
+    root_ca: Option<PathBuf>,
+    url: String,
     instance: String,
     data: PathBuf,
     settings: PathBuf,
@@ -220,7 +226,7 @@ struct Controller {
 impl Controller {
     fn new() -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let dir = exe.parent().ok_or("Missing executable folder")?;
+
         let data =
             PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable.")?)
                 .join("HamboneMediaServer");
@@ -232,7 +238,10 @@ impl Controller {
         }
         let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
         Ok(Self {
-            server: dir.join("hambone-media-server.exe"),
+            server: exe,
+            bind: crate::config::default_bind(),
+            root_ca: None,
+            url: "http://127.0.0.1:8096/".into(),
             port: crate::config::default_port(),
             instance: String::new(),
             settings: data.join("launcher.json"),
@@ -290,18 +299,33 @@ impl Controller {
         );
     }
     fn setup(&mut self, hwnd: HWND) {
-        let mut cmd = Command::new(&self.server);
-        cmd.arg("--data-dir")
-            .arg(&self.data)
-            .arg("setup")
-            .creation_flags(CREATE_NEW_CONSOLE);
-        match Managed::launch(&mut cmd, None) {
-            Ok(child) => {
-                self.child = Some(child);
-                self.update(hwnd, Phase::Setup, "Complete setup in the console window");
+        if self.child.is_some() {
+            return;
+        }
+        self.update(hwnd, Phase::Setup, "Configure server");
+        match crate::wizard::show(hwnd, &self.data) {
+            Ok(true) => {
+                self.update(hwnd, Phase::Stopped, "Settings saved");
+                self.start(hwnd, false);
+                if self.root_ca.is_some() {
+                    let _ = crate::wizard::network_info(hwnd, &self.data);
+                }
             }
+            Ok(false) => self.update(
+                hwnd,
+                Phase::Stopped,
+                "Setup cancelled; use Settings to configure",
+            ),
             Err(e) => self.fail(hwnd, e),
         }
+    }
+    fn own_health(&self) -> bool {
+        hambone_media_server::gui_setup::probe_health(
+            self.bind,
+            self.port,
+            self.root_ca.as_deref(),
+            Some(&self.instance),
+        )
     }
     fn start(&mut self, hwnd: HWND, allow_setup: bool) {
         if self.child.is_some() || self.exit_requested {
@@ -310,14 +334,16 @@ impl Controller {
         self.fail_after_stop = false;
         self.forced_stop = false;
         if !self.server.is_file() {
-            self.fail(
-                hwnd,
-                "Missing hambone-media-server.exe. Extract the full package.",
-            );
+            self.fail(hwnd, "Missing HMS executable.");
             return;
         }
         if !self.settings.is_file() {
-            if healthy(crate::config::default_port(), None) {
+            if hambone_media_server::gui_setup::probe_health(
+                crate::config::default_bind(),
+                crate::config::default_port(),
+                None,
+                None,
+            ) {
                 self.fail(hwnd,"An independently launched Hambone is using default port 8096. Stop it before first-run tray setup.");
                 return;
             }
@@ -335,7 +361,14 @@ impl Controller {
                 return;
             }
         };
-        if TcpListener::bind(("127.0.0.1", config.port)).is_err() && healthy(config.port, None) {
+        if TcpListener::bind((config.bind, config.port)).is_err()
+            && hambone_media_server::gui_setup::probe_health(
+                config.bind,
+                config.port,
+                config.root_ca().as_deref(),
+                None,
+            )
+        {
             self.port = config.port;
             self.fail(
                 hwnd,
@@ -351,6 +384,9 @@ impl Controller {
             return;
         }
         self.port = config.port;
+        self.bind = config.bind;
+        self.root_ca = config.root_ca();
+        self.url = config.url();
         let settings = match config.args(&self.data) {
             Ok(a) => a,
             Err(e) => {
@@ -358,25 +394,14 @@ impl Controller {
                 return;
             }
         };
-        // Check the existing local database quietly. Account creation is
-        // delegated only to the visible setup wizard; no passwords are stored.
-        let check = Command::new(&self.server)
-            .arg("--data-dir")
-            .arg(&self.data)
-            .arg("check-admin")
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        match check {
-            Ok(s) if s.success() => {}
-            Ok(_) if allow_setup => {
+        match hambone_media_server::gui_setup::has_admin(&self.data) {
+            Ok(true) => {}
+            Ok(false) if allow_setup => {
                 self.setup(hwnd);
                 return;
             }
-            Ok(_) => {
-                self.fail(hwnd, "Setup did not create an administrator.");
+            Ok(false) => {
+                self.fail(hwnd, "No local administrator configured.");
                 return;
             }
             Err(e) => {
@@ -414,6 +439,7 @@ impl Controller {
         self.instance = nonce.iter().map(|b| format!("{b:02x}")).collect();
         let mut command = Command::new(&self.server);
         command
+            .arg("--engine")
             .args(settings)
             .env(STOP_ENV, &marker)
             .env("HAMBONE_TRAY_INSTANCE", &self.instance)
@@ -531,14 +557,10 @@ impl Controller {
         }
         let now = Instant::now();
         match self.phase {
-            Phase::Starting if healthy(self.port, Some(&self.instance)) => {
+            Phase::Starting if self.own_health() => {
                 self.deadline = None;
                 self.last_health = now;
-                self.update(
-                    hwnd,
-                    Phase::Running,
-                    format!("Running at localhost:{}", self.port),
-                );
+                self.update(hwnd, Phase::Running, format!("Running at {}", self.url));
             }
             Phase::Starting if self.deadline.is_some_and(|d| now >= d) => {
                 self.fail_after_stop = true;
@@ -548,8 +570,8 @@ impl Controller {
                 if now.saturating_duration_since(self.last_health) >= Duration::from_secs(3) =>
             {
                 self.last_health = now;
-                let status = if healthy(self.port, Some(&self.instance)) {
-                    format!("Running at localhost:{}", self.port)
+                let status = if self.own_health() {
+                    format!("Running at {}", self.url)
                 } else {
                     "Running, health check not responding".to_string()
                 };
@@ -593,7 +615,7 @@ impl Controller {
         }
     }
     fn open(&self, hwnd: HWND) {
-        if self.phase != Phase::Running || !healthy(self.port, Some(&self.instance)) {
+        if self.phase != Phase::Running || !self.own_health() {
             message(
                 hwnd,
                 "The local server is not ready. Use Start or Status first.",
@@ -602,7 +624,7 @@ impl Controller {
             return;
         }
         let verb = wide("open");
-        let url = wide(format!("http://127.0.0.1:{}/", self.port));
+        let url = wide(&self.url);
         let result = unsafe {
             ShellExecuteW(
                 hwnd,
@@ -622,7 +644,7 @@ impl Controller {
         }
     }
     fn show_status(&self, hwnd: HWND) {
-        message(hwnd,&format!("{}\n\nLocal dashboard: http://127.0.0.1:{}/\n\nLocal settings: {}\nLocal server log: {}\n\nThe tray only controls the server it starts.",self.status,self.port,self.settings.display(),self.log.display()),MB_OK|MB_ICONINFORMATION);
+        message(hwnd,&format!("{}\n\nDashboard: {}\n\nLocal settings: {}\nLocal server log: {}\n\nThe tray only controls the server it starts.",self.status,self.url,self.settings.display(),self.log.display()),MB_OK|MB_ICONINFORMATION);
     }
     fn menu(&mut self, hwnd: HWND) {
         let menu = unsafe { CreatePopupMenu() };
@@ -640,6 +662,30 @@ impl Controller {
             }
         }
         append(menu, ID_OPEN, "Open Dashboard", true);
+        append(
+            menu,
+            ID_SETTINGS,
+            "Settings… (stop server first)",
+            self.child.is_none() && !self.exit_requested,
+        );
+        append(
+            menu,
+            ID_MOBILE,
+            "Mobile access / copy details",
+            self.settings.is_file(),
+        );
+        append(
+            menu,
+            ID_LIBRARY,
+            "Add library folder… (stopped)",
+            self.child.is_none() && self.settings.is_file() && !self.exit_requested,
+        );
+        append(
+            menu,
+            ID_BACKUP,
+            "Back up database… (stopped)",
+            self.child.is_none() && self.settings.is_file() && !self.exit_requested,
+        );
         unsafe {
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }
@@ -677,6 +723,22 @@ impl Controller {
             PostMessageW(hwnd, WM_NULL, 0, 0);
             match command {
                 ID_OPEN => self.open(hwnd),
+                ID_SETTINGS => self.setup(hwnd),
+                ID_MOBILE => {
+                    if let Err(e) = crate::wizard::network_info(hwnd, &self.data) {
+                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                    }
+                }
+                ID_LIBRARY => {
+                    if let Err(e) = crate::wizard::add_library(hwnd, &self.data) {
+                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                    }
+                }
+                ID_BACKUP => {
+                    if let Err(e) = crate::wizard::backup(hwnd, &self.data) {
+                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                    }
+                }
                 ID_START => self.start(hwnd, true),
                 ID_STOP => self.stop(hwnd),
                 ID_STATUS => self.show_status(hwnd),
@@ -695,57 +757,6 @@ impl Drop for Controller {
             }
         }
     }
-}
-
-fn healthy(port: u16, expected: Option<&str>) -> bool {
-    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    let Ok(mut tcp) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
-        return false;
-    };
-    if tcp
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .is_err()
-        || tcp
-            .set_write_timeout(Some(Duration::from_millis(100)))
-            .is_err()
-    {
-        return false;
-    }
-    if tcp
-        .write_all(
-            format!(
-                "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-            )
-            .as_bytes(),
-        )
-        .is_err()
-    {
-        return false;
-    }
-    let mut data = Vec::new();
-    let mut buffer = [0u8; 1024];
-    let deadline = Instant::now() + Duration::from_millis(250);
-    loop {
-        if Instant::now() > deadline || data.len() > 8192 {
-            return false;
-        }
-        match tcp.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => data.extend_from_slice(&buffer[..n]),
-            Err(_) => return false,
-        }
-    }
-    let Ok(response) = std::str::from_utf8(&data) else {
-        return false;
-    };
-    let Some((head, body)) = response.split_once("\r\n\r\n") else {
-        return false;
-    };
-    head.starts_with("HTTP/1.1 200 ")
-        && serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| {
-            v["name"] == "Hambone Media Server"
-                && expected.is_none_or(|id| v["tray_instance"] == id)
-        })
 }
 
 // UI state lives exclusively on the message-loop thread. RefCell::try_borrow_mut

@@ -1,4 +1,4 @@
-//! Independently versioned, operator-installed same-origin client shell.
+//! Independently versioned same-origin client shell; pinned assets built into HMS.
 //! All known assets are validated and loaded at startup, not resolved from URL paths.
 use crate::{ApiError, ApiResult, AppState};
 use anyhow::{bail, Context};
@@ -26,26 +26,42 @@ const MAX_TOTAL: usize = 8 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub struct ClientAssets(Arc<HashMap<&'static str, (&'static str, Bytes)>>);
 impl ClientAssets {
+    fn embedded() -> Self {
+        let data: &[(&str, &[u8])] = &[
+            ("index.html", include_bytes!("../client/index.html")),
+            ("app.js", include_bytes!("../client/app.js")),
+            ("style.css", include_bytes!("../client/style.css")),
+            (
+                "manifest.webmanifest",
+                include_bytes!("../client/manifest.webmanifest"),
+            ),
+            ("sw.js", include_bytes!("../client/sw.js")),
+            ("icon-192.png", include_bytes!("../client/icon-192.png")),
+            ("icon-512.png", include_bytes!("../client/icon-512.png")),
+            (
+                "apple-touch-icon.png",
+                include_bytes!("../client/apple-touch-icon.png"),
+            ),
+        ];
+        let assets = FILES
+            .iter()
+            .zip(data)
+            .map(|(&(name, mime), &(embedded_name, bytes))| {
+                assert_eq!(name, embedded_name);
+                (name, (mime, Bytes::from_static(bytes)))
+            })
+            .collect();
+        Self(Arc::new(assets))
+    }
     pub fn configured(explicit: Option<PathBuf>) -> anyhow::Result<Self> {
-        let path = match explicit {
-            Some(path) => {
-                if !path.is_absolute() {
-                    bail!("--client-dir requires an absolute trusted client directory");
-                }
-                path
-            }
-            None => {
-                let exe = std::env::current_exe()?;
-                let path = exe
-                    .parent()
-                    .context("Missing server executable directory")?
-                    .join("client");
-                if !path.try_exists()? {
-                    return Ok(Self::default());
-                }
-                path
-            }
+        // The one-file HMS package has a reviewed client compiled in. Do not
+        // automatically execute JavaScript from an adjacent arbitrary folder.
+        let Some(path) = explicit else {
+            return Ok(Self::embedded());
         };
+        if !path.is_absolute() {
+            bail!("--client-dir requires an absolute trusted client directory");
+        }
         let root = path.canonicalize().context("Client directory not found")?;
         if !root.is_dir() {
             bail!("Client path must be a directory");
@@ -140,6 +156,14 @@ mod tests {
             };
             std::fs::write(root.join(name), bytes).unwrap();
         }
+    }
+    #[test]
+    fn embedded_assets_are_complete_and_allowlisted() {
+        let assets = ClientAssets::configured(None).unwrap();
+        for &(name, _) in FILES {
+            assert!(assets.response(name).is_ok());
+        }
+        assert!(assets.response("private.txt").is_err());
     }
     #[test]
     fn allowlist_immutable_snapshot_and_limits() {

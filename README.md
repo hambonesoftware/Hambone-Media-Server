@@ -7,50 +7,42 @@ conversion and media inspection; they are not other media servers.
 
 ## Run on Windows
 
-Download the most recent successful [Windows package](https://github.com/hambonesoftware/Hambone-Media-Server/actions).
-Extract the entire ZIP into a folder you own. Double-click
-**`hambone-media-tray.exe`**. On the first run, a visible native Rust setup
-console asks for your media folder, optional FFmpeg/FFprobe paths, encoder
-and scan interval, and first local administrator password. It saves private
-launcher options (never passwords) in LocalAppData and starts the server.
-No PowerShell script or execution-policy bypass is needed.
+Download the successful [Windows package](https://github.com/hambonesoftware/Hambone-Media-Server/actions),
+extract the ZIP into a folder you own, and double-click **HMS.exe**. This
+single native program contains the Rust engine, Windows tray controller,
+local dashboard and mobile PWA. No separate engine EXE or PowerShell setup
+is required for normal use.
 
-After setup, the tray runs without a persistent console window. Find its teal
-H/play icon in the Windows notification area (check hidden icons if needed).
-Right-click for Start Server, Stop Server, Open Dashboard, Status, and Exit.
-Double-click opens the local dashboard. The companion starts
-`hambone-media-server.exe` from the same folder, so both executables must be
-kept together. It controls only its own child, refuses to take over other
-processes using the configured port (default 8096), chooses a free alternate for unrelated listeners, defaults to loopback, and does not modify firewall,
-router, Windows startup or services. Normal Stop/Exit requests graceful
-shutdown; after a 15-second drain timeout the managed process tree is stopped.
-Local settings and server log stay under `%LOCALAPPDATA%\HamboneMediaServer`.
-Actual physical Windows UI acceptance remains to be tested.
+First-run Settings lets you browse to your existing media folder, enter a
+local administrator username/password, optionally choose trusted FFmpeg and
+FFprobe executables, select an encoder, port and scan interval. **Save &
+start** launches the server. The tray icon stays near the Windows clock
+(check hidden icons). Right-click to open the dashboard, stop/start,
+configure Settings, add another library folder, back up the database, view mobile access details or exit. Settings and local
+database remain in `%LOCALAPPDATA%\HamboneMediaServer`; back up and exit old
+Hambone before upgrading. Existing accounts are preserved.
 
-Alternatively, open PowerShell in the extracted folder:
+For an iPhone, stop the server and open Settings to explicitly enable
+private HTTPS. The mobile access dialog supplies the actual URL and public
+CA certificate instructions. No network, router, or trust-store changes are
+performed automatically. See [iPhone setup](docs/IPHONE-PWA-LAN.md).
 
-```powershell
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" create-user --username admin --admin
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" serve --media-root "D:\Media"
-```
+Default mode is loopback-only. If an unrelated process occupies the local
+port, the tray can select another free port without stopping that process.
+The tray controls only its own child, using a unique readiness identifier
+and a Windows Job Object. Normal stop is graceful. Physical desktop and
+phone acceptance remain separate from automated tests.
 
-Replace the example media directory with yours. The password is prompted
-and is never a command argument. Run **http://127.0.0.1:8096/** on the PC;
-sign in, click Scan library, browse and play. Stop with Ctrl+C.
-
-Build from source with [official Rust](https://rustup.rs/) and its Windows
-C++ toolchain: `cargo build --locked --release`. The executables are
-`target\release\hambone-media-server.exe` and
-`target\release\hambone-media-tray.exe`.
+For developers, build with [official Rust](https://rustup.rs/) and Windows
+C++ tools: `cargo build --locked --release`. The user binary is
+`target\release\HMS.exe`. A developer-only CLI build remains available
+from source, but is not required or included in the normal Windows package.
 
 ### Conversion and technical details
 
-Install a trusted FFmpeg build with `libx264` and AAC encoders. Point the
-server explicitly to the installed binaries (not internet URLs):
-
-```powershell
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" serve --media-root "D:\Media" --ffmpeg "C:\ffmpeg\bin\ffmpeg.exe" --ffprobe "C:\ffmpeg\bin\ffprobe.exe"
-```
+Install a trusted FFmpeg build with libx264 and AAC encoders if you need
+conversion. In HMS Settings select the installed FFmpeg and FFprobe paths.
+Direct media playback does not require these tools.
 
 Direct play sends the original file with authenticated byte ranges. The
 dashboard offers **Convert for browser (720p or 1080p)** (fragmented MP4), or
@@ -65,8 +57,7 @@ polled soft quota. Cancel from the player when leaving a stream.
 Progressive fragmented MP4 supports a saved start offset but not continuous
 byte-range seeking. Both modes share a two-process encoder limit.
 
-Optional GPU progressive conversion: add `--encoder nvenc` (NVIDIA),
-`--encoder qsv` (Intel), or `--encoder amf` (AMD). The selected hardware
+Optional GPU progressive conversion: select NVENC (NVIDIA), QSV (Intel), or AMF (AMD) in HMS Settings. The selected hardware
 encoder must pass a tiny actual encode on your PC before the server starts.
 If not, select `--encoder cpu`; no silent fallback. FFmpeg build and GPU
 driver are prerequisites. This uses a hardware H.264 encoder with software
@@ -134,11 +125,10 @@ See [API v1](docs/API.md), [feature/acceptance roadmap](docs/PRODUCT-PLAN.md)
 and [test evidence](docs/TESTING.md). The project is still an independently
 built media engine, not complete Plex/Emby parity. Prepared 360p/720p/1080p HLS, optional GPU encoding, local captions and artwork,
 and per-device session revocation have been added. Instant adaptive segment
-generation, bitmap subtitles, audio-track selection, HDR tone
+generation, bitmap subtitles, HDR tone
 mapping, licensed external metadata/cast providers, synchronized playback/
 casting, native Windows service/installer and physical PC acceptance
-remain separate enhancements. TV/DVR and the separate iOS PWA are explicitly
-excluded at the owner's request.
+remain separate enhancements. TV/DVR is excluded. The separate iOS PWA and same-origin server hosting are included.
 
 Media files, private databases, paths, passwords, tokens, certs and logs must
 never be committed to this public repository. Keep media roots trusted and
@@ -151,8 +141,8 @@ Selectable audio: `GET/HEAD /api/media/{id}/transcode?...&audio_stream=2` and `P
 
 ## 0.5 upgrade notes
 
-For restricted accounts, access now requires a permitted library **and** a recognized film/TV rating at or below the selected tier. Existing restricted accounts default to the G/TV-Y/TV-G tier; unrated or unrecognized items are hidden until an administrator assigns a rating. Unrestricted accounts and administrators are unchanged. See [parental controls and local metadata](docs/PARENTAL-RATINGS.md). Back up the database before upgrading and stop the tray/server before replacing both executables.
+For restricted accounts, access now requires a permitted library **and** a recognized film/TV rating at or below the selected tier. Existing restricted accounts default to the G/TV-Y/TV-G tier; unrated or unrecognized items are hidden until an administrator assigns a rating. Unrestricted accounts and administrators are unchanged. See [parental controls and local metadata](docs/PARENTAL-RATINGS.md). Back up the database before upgrading and stop the tray/server before upgrading HMS.exe.
 
 ## 0.6 mobile web client
 
-The Windows package includes an independently authored iPhone-first PWA under `client/`. The public [Hambone Media Client launcher](https://hambonesoftware.github.io/Hambone-Media-Client/) links to the private server; it never handles local credentials or media. For installation from the private HTTPS origin, see [iPhone PWA setup](docs/IPHONE-PWA-LAN.md) and [mobile client packaging](docs/MOBILE-CLIENT.md). Use the optional private-LAN launcher only after exiting the normal tray.
+The single HMS.exe embeds the reviewed independent iPhone-first PWA. The public [Hambone Media Client launcher](https://hambonesoftware.github.io/Hambone-Media-Client/) links to the private server; it never handles local credentials or media. For installation from the private HTTPS origin, see [iPhone PWA setup](docs/IPHONE-PWA-LAN.md) and [mobile client packaging](docs/MOBILE-CLIENT.md). Enable private HTTPS in the native HMS Settings window after stopping the server.

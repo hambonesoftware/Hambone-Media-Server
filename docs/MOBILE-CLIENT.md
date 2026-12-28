@@ -5,47 +5,27 @@ server** serves it at `/client/` and retains all existing authentication,
 parental controls, library permissions and media routes. It requires no
 separate hosted account or proxy. A public GitHub Pages landing page/demo can navigate you to your private server's `/client/` URL; it never performs private API calls or login. Open the actual server origin before entering credentials.
 
-## Put the trusted client package on the PC
+## Client included in HMS.exe
 
-A complete Windows release may already contain a `client` directory next
-to `hambone-media-server.exe`. If not, download the reviewed public asset
-snapshot from the matching client release, and place its eight public
-files there (not the repository's tests or source metadata):
-
-```text
-hambone-media-server.exe
-hambone-media-tray.exe
-client/
-  index.html
-  app.js
-  style.css
-  manifest.webmanifest
-  sw.js
-  icon-192.png
-  icon-512.png
-  apple-touch-icon.png
-```
-
-Alternatively use `serve --client-dir "C:\Trusted\HamboneClient\public"`
-with an absolute local path. Only install client code from a trusted
-release or code you have reviewed: its JavaScript runs in the same origin
-as your authenticated server. Keep this directory separate from media
-libraries and writable shared folders. The server loads the exact
-allowlisted files at startup (2 MiB each / 8 MiB total), rejects symlink
-files and invalid packages, and serves no arbitrary directory paths.
-Restart after replacing the package. With no package, the existing server
-dashboard still works and `/client/` returns 404.
+The normal Windows release compiles in the reviewed eight public files
+from the independent client repository. No extra folder needs to be installed.
+See [the exact snapshot](../client/SOURCE.md). The server does not load
+arbitrary files from beside the binary. Developers may use an explicit
+`serve --client-dir "C:\Trusted\HamboneClient\public"` to test a reviewed
+alternative client package. Its JavaScript runs in the same origin as the
+authenticated server; never use an untrusted client. That explicit loader
+reads the eight allowlisted files at startup with size and symlink validation.
 
 ## Local preview
 
-Start the tray as usual. Its default listener is loopback-only; use the
+Start HMS.exe as usual. Its default listener is loopback-only; use the
 actual local port shown in its Status menu, e.g.
 `http://127.0.0.1:8096/client/`, on the PC. This is a PC-only preview,
 not an address an iPhone can use.
 
 ## Private home-network iPhone access
 
-For a guided private IPv4 setup, the Windows package includes the optional [LAN launcher](IPHONE-PWA-LAN.md). The manual command below remains available for other certificates and hostnames.
+For normal Windows use, configure private HTTPS in the native HMS Settings window: [iPhone setup](IPHONE-PWA-LAN.md). The manual command below is for developer CLI builds and other certificates/hostnames, not required for the user package.
 
 1. On your PC, stop the tray-owned loopback server before manually starting
    this data directory on a private HTTPS listener. Use a stable private

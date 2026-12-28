@@ -49,7 +49,7 @@ The table below defines broader product acceptance, not a claim of parity.
 0.3 adds prepared 360p/720p/1080p HLS VOD and selectable 1080p progressive conversion, optional tested-at-startup hardware
 encoder profiles (physical GPU acceptance pending), local and embedded text subtitle tracks,
 local artwork, NFO fallback, periodic scan monitoring, and per-device session
-revocation. 0.4 adds the native Rust Windows tray companion and first-run setup. 0.5 adds selectable audio for conversion and prepared HLS, expanded NFO/manual metadata, and fail-closed parental content rating tiers for restricted accounts. Unrated items are hidden from restricted users until reviewed. 0.6 adds the separately-versioned mobile PWA, public launcher, same-origin shell hosting and optional local TLS setup. TV/DVR remains excluded. Remaining
+revocation. 0.4 adds the native Rust Windows tray companion and first-run setup. 0.5 adds selectable audio for conversion and prepared HLS, expanded NFO/manual metadata, and fail-closed parental content rating tiers for restricted accounts. Unrated items are hidden from restricted users until reviewed. 0.6 adds the separately-versioned mobile PWA, public launcher, same-origin embedded shell, and a single native HMS.exe with graphical setup and private TLS configuration. TV/DVR remains excluded. Remaining
 enhancements include just-in-time HLS and further profiles, bitmap subtitle selection, HDR tone mapping, optional licensed
 external metadata/cast providers, full Windows service/installer lifecycle,
 casting/sync and real device acceptance.

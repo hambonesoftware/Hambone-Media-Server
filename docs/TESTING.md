@@ -49,7 +49,9 @@ The new milestone checks explicit audio stream selection with generated diagnost
 
 ## 0.6 PWA regression checks
 
-The independently pinned client snapshot is loaded from the allowlisted client directory. New tests check correct static types, service worker scope, generated private CA/leaf certificate validation and trusted HTTPS without modifying trust stores. Mobile viewport browser tests cover local login, direct and adaptive playback, selected audio, favorites/search, offline shell-only behavior, and cache exclusion for protected data; physical Safari and Windows LAN operation still require acceptance on the actual devices.
+The independently pinned client snapshot is embedded in the executable; explicit reviewed overrides must pass the allowlisted loader. New tests check correct static types, service worker scope, generated private CA/leaf certificate validation and trusted HTTPS without modifying trust stores. Mobile viewport browser tests cover local login, direct and adaptive playback, selected audio, favorites/search, offline shell-only behavior, and cache exclusion for protected data; physical Safari and Windows LAN operation still require acceptance on the actual devices.
+
+The single-HMS regression tests the same binary's hidden engine mode, local account, ownership nonce and graceful stop. Windows CI builds one GUI executable and runs a native setup/child/login/exit smoke if an Explorer notification area is available; a skip does not establish UI acceptance.
 
 ## Repeat locally
 
