@@ -188,6 +188,8 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             expect(ungranted.locator("#media article")).to_have_count(0)
             assert ungranted.request.get(base+"/api/media").json()["total"]==0
             assert ungranted.request.get(base+f"/api/media/{family_id}/stream").status in (403,404)
+            ungranted.get_by_role("button",name="Sign out",exact=True).click();expect(ungranted.locator("#login")).to_be_visible()
+            assert ungranted.request.get(base+"/api/auth/me").status==401
             ungranted.close()
             # Explicitly selected adult viewer is unrestricted; administrator fields are omitted.
             page.locator("#new-username").fill("adult-viewer");page.locator("#new-password").fill(adult_pw);page.locator("#viewer-unrestricted").check()
@@ -196,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             assert adult_create.value.post_data_json["restricted"] is False
             expect(page.locator("#accounts .account").filter(has_text="adult-viewer")).to_be_visible()
             adult=browser.new_page();login(adult,"adult-viewer",adult_pw);all_media(adult)
-            expect(card(adult,"Family Film")).to_be_visible();expect(card(adult,"Adult Film")).to_be_visible();adult.close()
+            expect(card(adult,"Family Film")).to_be_visible();expect(card(adult,"Adult Film")).to_be_visible();adult.get_by_role("button",name="Sign out",exact=True).click();expect(adult.locator("#login")).to_be_visible();adult.close()
             expect(page.locator("#viewer-restricted")).to_be_checked()
             page.locator("#new-username").fill("second-admin");page.locator("#new-password").fill(second_admin_pw);page.locator("#new-admin").check()
             expect(page.locator("#new-viewer-scope")).to_be_hidden()
@@ -230,11 +232,12 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             second=browser.new_page();login(second,"family-viewer",viewer_pw)
             viewer.get_by_text("My signed-in devices",exact=True).click()
             viewer.locator("#sessions-refresh").click()
-            eventually(viewer,lambda:viewer.locator("#sessions .account").count()>=2,"two actual sessions")
-            session=viewer.locator("#sessions .account").filter(has_not_text="This session").first
+            eventually(viewer,lambda:viewer.locator("#sessions .account").count()==2,"exactly two actual sessions after explicit initial signout")
+            session=viewer.locator("#sessions .account").filter(has_not_text="This session")
+            expect(session).to_have_count(1)
             session.get_by_role("button",name="Sign out device").click()
             eventually(viewer,lambda:viewer.locator("#sessions .account").count()==1,"session revoke UI")
-            second.locator("#refresh").click();expect(second.locator("#login")).to_be_visible()
+            second.locator("#refresh").click();expect(second.locator("#login")).to_be_visible();assert second.request.get(base+"/api/auth/me").status==401
             viewer.get_by_text("My password",exact=True).click()
             viewer.locator("#old-password").fill(viewer_pw);viewer.locator("#change-new-password").fill(new_pw)
             viewer.get_by_role("button",name="Change password & sign out").click()

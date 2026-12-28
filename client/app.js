@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 let user=null,offset=0,total=0,active=null,playing=false,saveTimer=null,transcoded=false,transcodeStart=0,capabilities=null;
 let queue=[],queuePosition=-1,hlsCapabilities=null,hlsJob=null,hlsPlayer=null,playEpoch=0,libraryEpoch=0,sessionEpoch=0,selection=[],view="home",detailItem=null,heroItem=null;
 let fastState=null,downloadCaps=null,airplayAvailable=false,chapterMediaId=null,chapterItems=[];
+let toneSourceId=null,toneSourceDuration=null,toneActive=false,toneSuppressed=false,toneHeight=720;
 let queueCanonical=[],shuffleQueue=false,repeatMode="off",slideshowRunning=false,slideshowTimer=null;
 const limit=24;let groupsAvailable=false,facet="",group=null;const facetNames={series:"Series",artist:"Artists",album:"Albums",photo_album:"Photo albums",genre:"Genres",duplicates:"Possible duplicates"};
 const status=msg=>{$("status").textContent=msg;};
@@ -117,7 +118,7 @@ async function loadCollections(){
 }
 async function closePlayer(){const saved=saveProgress().catch(()=>{});playing=false;const cancelled=cancelHls(),epoch=playEpoch;clearVideo($("video"));active=null;clearQueue();clearChapters();$("airplay-panel").hidden=true;$("photo").removeAttribute("src");$("player-card").hidden=true;await Promise.all([saved,cancelled]);if(epoch!==playEpoch)return;}
 async function saveProgress(){if(!active||!user||!playing||active.content_type.startsWith("image/"))return;const v=$("video");if(!Number.isFinite(v.currentTime)||!v.src)return;
-  const duration=fastState?fastState.sourceDuration: Number.isFinite(v.duration)?Math.max(0,Math.round(v.duration*1000)+transcodeStart):null;
+  const duration=fastState?fastState.sourceDuration:toneActive&&toneSourceDuration!==null?toneSourceDuration:Number.isFinite(v.duration)?Math.max(0,Math.round(v.duration*1000)+transcodeStart):null;
   const pos=Math.max(0,Math.round(v.currentTime*1000)+transcodeStart);await api("/api/media/"+active.id+"/progress",{method:"PUT",body:JSON.stringify({position_ms:duration===null?pos:Math.min(pos,duration),duration_ms:duration,completed:v.ended&&(!transcoded||!!fastState?.complete)})});}
 async function loadSubtitles(item,video,offset=0,epoch=playEpoch){
   const [local,embedded]=await Promise.all([api("/api/media/"+item.id+"/subtitles").catch(()=>[]),api("/api/media/"+item.id+"/embedded-subtitles").catch(()=>[])]);
@@ -147,28 +148,39 @@ async function loadAudioChoices(item,epoch){
   if(tracks.some(t=>String(t.index)===previous))selector.value=previous;
   label.hidden=tracks.length<2;if(tracks.length>=2)$("playback-options").open=true;
 }
-function clearChapters(){chapterMediaId=null;chapterItems=[];$("chapters-panel").hidden=true;$("chapter-list").replaceChildren();$("chapter-note").textContent="";$("compatibility-notice").hidden=true;$("compatibility-notice").textContent="";}
+function clearChapters(){chapterMediaId=null;chapterItems=[];toneSourceId=null;toneSourceDuration=null;toneActive=false;toneSuppressed=false;toneHeight=720;$("tone-map-height").value="720";$("tone-map-seek").value="";$("tone-map-seek").removeAttribute("max");$("tone-map-panel").hidden=true;$("tone-map-note").textContent="";$("chapters-panel").hidden=true;$("chapter-list").replaceChildren();$("chapter-note").textContent="";$("compatibility-notice").hidden=true;$("compatibility-notice").textContent="";}
 function timeLabel(ms){const seconds=Math.floor(ms/1000),h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60;return (h?h+":"+String(m).padStart(2,"0"):String(m))+":"+String(s).padStart(2,"0");}
 function renderChapters(info,item,epoch){if(epoch!==playEpoch||active!==item)return;chapterMediaId=item.id;chapterItems=(Array.isArray(info?.chapters)?info.chapters:[]).filter(c=>typeof c.title==="string"&&Number.isFinite(c.start_ms)&&Number.isFinite(c.end_ms)&&c.start_ms>=0&&c.end_ms>c.start_ms).slice(0,256);const host=$("chapter-list");host.replaceChildren();
   for(const c of chapterItems){const b=document.createElement("button");b.type="button";b.className="chapter-button";b.textContent=timeLabel(c.start_ms)+" · "+c.title;b.onclick=run(()=>seekChapter(c));host.append(b);}
-  const warnings=[],playback=info?.playback||{};if(["pq","hlg"].includes(playback.hdr_transfer)&&playback.tone_mapping_supported===false)warnings.push("Source reports "+playback.hdr_transfer.toUpperCase()+" transfer. HMS does not have validated HDR tone mapping; converted colors may differ. Use original playback on a compatible device.");
+  const warnings=[],playback=info?.playback||{},duration=Number(info?.format?.duration);toneSourceId=playback.tone_mapping_supported===true&&capabilities?.tone_mapping_supported===true?item.id:null;toneSourceDuration=Number.isFinite(duration)&&duration>0?Math.round(duration*1000):null;
+  if(["pq","hlg"].includes(playback.hdr_transfer))warnings.push("Source reports "+playback.hdr_transfer.toUpperCase()+" transfer. "+(toneSourceId===item.id?"Explicit CPU HDR-to-SDR conversion is available; original playback remains unchanged.":"No verified HDR-to-SDR conversion for this source and server build; ordinary conversion may alter colors. Use original playback on a compatible device."));updateToneControls();
   if(Array.isArray(playback.bitmap_subtitle_streams)&&playback.bitmap_subtitle_streams.length&&playback.bitmap_subtitles_supported===false)warnings.push("Bitmap subtitles are not converted or burned in. Use a compatible original player; supported text captions remain available.");
   $("compatibility-notice").textContent=warnings.join(" ");$("compatibility-notice").hidden=!warnings.length;updateChapterMode();
 }
 async function readChapters(item,epoch){const info=await api("/api/media/"+item.id+"/probe").catch(()=>null);if(info)renderChapters(info,item,epoch);}
 function updateChapterMode(){const video=$("video"),current=!!active&&chapterMediaId===active.id&&chapterItems.length>0;$("chapters-panel").hidden=!current;if(!current)return;
-  const fast=!!fastState,prepared=!!hlsJob&&!fast,converted=transcoded&&!hlsJob&&!fast;
+  const fast=!!fastState,prepared=!!hlsJob&&!fast,converted=transcoded&&!hlsJob&&!fast&&!toneActive;
   const ready=video.readyState>=1&&Number.isFinite(video.duration)&&!!(video.currentSrc||video.getAttribute("src"));
-  $("chapter-note").textContent=fast?"Selecting a chapter restarts the fixed stream at that exact source position.":converted?"This conversion has limited seeking. Return to Original or Fast stream to jump to chapters.":prepared?"Seek within this prepared stream’s available source range.":ready?"Choose a chapter to jump to its source time.":"Chapter positions become available when playback loads.";
-  for(const b of $("chapter-list").querySelectorAll("button"))b.disabled=converted||(!fast&&!ready);
+  $("chapter-note").textContent=toneActive?"Selecting a chapter restarts the CPU SDR conversion at that exact source position.":fast?"Selecting a chapter restarts the fixed stream at that exact source position.":converted?"This conversion has limited seeking. Return to Original or Fast stream to jump to chapters.":prepared?"Seek within this prepared stream’s available source range.":ready?"Choose a chapter to jump to its source time.":"Chapter positions become available when playback loads.";
+  for(const b of $("chapter-list").querySelectorAll("button"))b.disabled=converted||(!fast&&!toneActive&&!ready);
 }
-async function seekChapter(chapter){const video=$("video");if(!active||chapterMediaId!==active.id)return;if(fastState){await fastHls(chapter.start_ms);return;}
+async function seekChapter(chapter){const video=$("video");if(!active||chapterMediaId!==active.id)return;if(toneActive){await play(active,queuePosition>=0,true,toneHeight,true,chapter.start_ms);return;}if(fastState){await fastHls(chapter.start_ms);return;}
   if(transcoded&&!hlsJob)throw Error("Converted streams have limited seeking. Play Original or Fast stream to jump by chapter.");
   const local=(chapter.start_ms-transcodeStart)/1000;if(video.readyState<1||!Number.isFinite(video.duration)||local<0||local>video.duration)throw Error("This chapter is outside the available playback range. Try Original or Fast stream.");
   video.currentTime=local;
 }
 $("video").addEventListener("loadedmetadata",updateChapterMode);
 $("video").addEventListener("emptied",updateChapterMode);
+function supportsTone(item){return !!item&&item.content_type.startsWith("video/")&&capabilities?.tone_mapping_supported===true&&toneSourceId===item.id;}
+function updateToneControls(){const supported=supportsTone(active)&&!toneSuppressed,root=$("tone-map-panel");root.hidden=!supported;if(!supported)return;const heights=capabilities?.heights||[];$("tone-map-height").querySelector('option[value="1080"]').disabled=!heights.includes(1080);if(!heights.includes(toneHeight))toneHeight=720;$("tone-map-height").value=String(toneHeight);
+  $("tone-map-start").textContent=toneActive?"Restart CPU SDR conversion":"Convert HDR to SDR (CPU)";$("tone-map-seek-label").hidden=!toneActive;$("tone-map-seek-btn").hidden=!toneActive;$("tone-map-note").textContent=toneActive?"CPU SDR conversion selected. Jump or change resolution to restart from source time. Original playback remains available.":"Only this explicit control requests SDR tone mapping.";
+  if(toneSourceDuration!==null)$("tone-map-seek").max=String(Math.max(0,(toneSourceDuration-1)/1000));else $("tone-map-seek").removeAttribute("max");
+  if(toneActive){$("transcode").hidden=true;$("transcode-1080").hidden=true;}
+}
+function toneCurrentTime(){const v=$("video");return v.ended?0:Math.max(0,Math.round(transcodeStart+(Number.isFinite(v.currentTime)?v.currentTime*1000:0)));}
+$("tone-map-start").onclick=run(()=>{if(supportsTone(active))return play(active,queuePosition>=0,true,Number($("tone-map-height").value),true,toneActive?toneCurrentTime():null);});
+$("tone-map-height").onchange=run(async()=>{toneHeight=Number($("tone-map-height").value);if(toneActive&&supportsTone(active))await play(active,queuePosition>=0,true,toneHeight,true,toneCurrentTime());});
+$("tone-map-seek-btn").onclick=run(async()=>{const field=$("tone-map-seek"),value=field.valueAsNumber;if(!Number.isFinite(value)||value<0||!field.checkValidity())throw Error("Choose a source time before the end of this title.");if(toneActive&&supportsTone(active))await play(active,queuePosition>=0,true,toneHeight,true,Math.round(value*1000));});
 function downloadFits(item){const max=Number(downloadCaps?.max_file_bytes);return !!downloadCaps?.eligible&&(!Number.isFinite(max)||!max||Number(item.size||0)<=max);}
 function downloadOriginal(item){if(!downloadFits(item))return;if(!confirm("Save the original file to this device’s Downloads or Files? It might sync through iCloud or another service configured on this device. HMS cannot erase saved copies after logout or access revocation. A local player may need codec support."))return;
   const link=document.createElement("a");link.href="/api/media/"+encodeURIComponent(item.id)+"/download";link.download="";link.hidden=true;document.body.append(link);link.click();link.remove();
@@ -182,11 +194,11 @@ $("airplay").onclick=run(()=>{if($("airplay-panel").hidden)return;try{$("video")
 function supportsFast(item){return item?.content_type?.startsWith("video/")&&hlsCapabilities?.configured&&hlsCapabilities?.modes?.includes("incremental");}
 function fastSourceTime(){return Math.max(0,Math.round(transcodeStart+($("video").currentTime||0)*1000));}
 async function fastHls(requestedStart=null){
-  const item=active,video=$("video");if(!supportsFast(item))return;
-  const native=video.canPlayType("application/vnd.apple.mpegurl"),mse=window.Hls?.isSupported();if(!native&&!mse)throw Error("This browser cannot play HLS.");
+  const item=active,video=$("video");if(!supportsFast(item))return;toneSuppressed=true;updateToneControls();
+  const native=video.canPlayType("application/vnd.apple.mpegurl"),mse=window.Hls?.isSupported();if(!native&&!mse){toneSuppressed=false;updateToneControls();throw Error("This browser cannot play HLS.");}
   const profile=$("fast-profile").value,quality={low:"360p",high:"720p",fullhd:"1080p"}[profile];if(!quality)throw Error("Choose a fixed quality.");
   const prior=fastState,initial=requestedStart!==null?requestedStart:playing?fastSourceTime():null;
-  const audioStream=currentAudioStream(),saved=saveProgress().catch(()=>{});playing=false;
+  const audioStream=currentAudioStream(),saved=saveProgress().catch(()=>{});playing=false;toneActive=false;
   const cancelled=cancelHls(),epoch=playEpoch;clearVideo(video);transcoded=true;transcodeStart=0;
   $("playback-options").open=true;$("fast-controls").hidden=false;$("fast-start").disabled=true;$("cancel-hls").hidden=false;$("direct").hidden=false;
   $("prepare-hls").hidden=true;$("transcode").hidden=true;$("transcode-1080").hidden=true;$("fast-note").textContent="Requesting "+quality+" fixed stream…";
@@ -227,19 +239,19 @@ async function fastHls(requestedStart=null){
     if(epoch!==playEpoch||active!==item)return;
     const stop=cancelHls(),failureEpoch=playEpoch;clearVideo(video);await stop;if(failureEpoch!==playEpoch||active!==item)return;
     $("prepare-hls").hidden=false;$("fast-controls").hidden=false;$("fast-start").disabled=false;$("direct").hidden=false;$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);
-    $("playback-mode").textContent="Fast stream stopped";playerStatus(e.message);
+    toneSuppressed=false;updateToneControls();$("playback-mode").textContent="Fast stream stopped";playerStatus(e.message);
   }
 }
 $("fast-start").onclick=run(()=>fastHls());
 $("fast-jump").onclick=run(async()=>{const value=$("fast-seek").valueAsNumber;if(!Number.isFinite(value)||value<0||!$("fast-seek").checkValidity())throw Error("Enter a valid source time.");await fastHls(Math.round(value*1000));});
 $("fast-profile").onchange=run(async()=>{if(fastState)await fastHls(fastSourceTime());});
 async function prepareHls(){
-  const item=active,video=$("video");if(!item||!item.content_type.startsWith("video/"))return;
+  const item=active,video=$("video");if(!item||!item.content_type.startsWith("video/"))return;toneSuppressed=true;updateToneControls();
   const mse=window.Hls?.isSupported(),native=video.canPlayType("application/vnd.apple.mpegurl");
-  if(!mse&&!native)throw Error("This browser cannot play adaptive HLS.");
+  if(!mse&&!native){toneSuppressed=false;updateToneControls();throw Error("This browser cannot play adaptive HLS.");}
   playerStatus("");
   const audioStream=currentAudioStream();
-  const saved=saveProgress().catch(()=>{});playing=false;
+  const saved=saveProgress().catch(()=>{});playing=false;toneActive=false;
   const cancelled=cancelHls(),epoch=playEpoch;clearVideo(video);transcoded=true;transcodeStart=0;
   await Promise.all([saved,cancelled]);if(epoch!==playEpoch||active!==item)return;
   $("playback-options").open=true;$("fast-controls").hidden=true;$("prepare-hls").hidden=true;$("transcode").hidden=true;$("transcode-1080").hidden=true;$("cancel-hls").hidden=false;
@@ -270,15 +282,17 @@ async function prepareHls(){
     }else{video.src=url;}
     $("playback-mode").textContent=native?"Adaptive HLS · Safari chooses quality automatically":"Adaptive HLS · 360p / 720p / 1080p prepared";updateChapterMode();
     if(saveTimer)clearInterval(saveTimer);saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
-  }catch(e){if(epoch===playEpoch){const cancelled=cancelHls(),failureEpoch=playEpoch;await cancelled;if(failureEpoch!==playEpoch||active!==item)return;$("prepare-hls").hidden=false;$("fast-controls").hidden=!supportsFast(item);$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
+  }catch(e){if(epoch===playEpoch){const cancelled=cancelHls(),failureEpoch=playEpoch;await cancelled;if(failureEpoch!==playEpoch||active!==item)return;$("prepare-hls").hidden=false;$("fast-controls").hidden=!supportsFast(item);$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);toneSuppressed=false;updateToneControls();$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
 }
-async function play(item,fromQueue=false,convert=false,height=720){
+async function play(item,fromQueue=false,convert=false,height=720,toneMap=false,sourceStartMs=null){
+  if(toneMap&&(!convert||!supportsTone(item)))throw Error("HDR-to-SDR conversion is not available for this source.");
+  if(sourceStartMs!==null&&(!Number.isFinite(sourceStartMs)||sourceStartMs<0||toneSourceDuration!==null&&sourceStartMs>=toneSourceDuration))throw Error("Choose a source time before the end of this title.");
   clearSlideshowTimer();
   playerStatus("");
   const audioStream=convert&&$("audio-stream").dataset.media===String(item.id)?currentAudioStream():null;
   const saved=saveProgress().catch(()=>{});playing=false;
   const cancelled=cancelHls(),epoch=playEpoch,v=$("video");
-  clearVideo(v);if(chapterMediaId!==item.id)clearChapters();active=item;transcoded=convert;transcodeStart=0;updateChapterMode();
+  clearVideo(v);if(chapterMediaId!==item.id)clearChapters();active=item;transcoded=convert;toneActive=toneMap;toneSuppressed=false;if(toneMap)toneHeight=height;transcodeStart=0;updateChapterMode();
   await Promise.all([saved,cancelled]);if(epoch!==playEpoch||active!==item)return;
   if(!fromQueue)clearQueue();
   const progress=await api("/api/media/"+item.id+"/progress");if(epoch!==playEpoch||active!==item)return;
@@ -291,11 +305,11 @@ async function play(item,fromQueue=false,convert=false,height=720){
   $("prepare-hls").hidden=!item.content_type.startsWith("video/")||!hlsCapabilities?.configured;$("fast-controls").hidden=!supportsFast(item);
   if(image){$("airplay-panel").hidden=true;$("audio-stream-label").hidden=true;$("photo").src="/api/media/"+item.id+"/stream";$("photo").alt=item.title;$("playback-mode").textContent=queuePosition>=0?"Original photo · "+(queuePosition+1)+" of "+queue.length:"Original photo";scheduleSlideshow();return;}
   if(!convert)void loadAudioChoices(item,epoch);else if(chapterMediaId!==item.id)void readChapters(item,epoch);
-  $("photo").removeAttribute("src");if(convert&&progress.position_ms&&!progress.completed)transcodeStart=progress.position_ms;
-  $("playback-mode").textContent=convert?"Converted H.264/AAC (up to "+height+"p · "+(capabilities?.video_codec||"CPU")+") · seeking limited; start at saved position":"Direct playback · original file";
+  $("photo").removeAttribute("src");if(convert)transcodeStart=sourceStartMs!==null?Math.round(sourceStartMs):progress.position_ms&&!progress.completed?progress.position_ms:0;if(toneMap)$("tone-map-seek").value=(transcodeStart/1000).toFixed(1);updateToneControls();
+  $("playback-mode").textContent=toneMap?"HDR to SDR · CPU H.264/AAC · up to "+height+"p · source "+(transcodeStart/1000).toFixed(1)+" s":convert?"Converted H.264/AAC (up to "+height+"p · "+(capabilities?.video_codec||"CPU")+") · seeking limited; start at saved position":"Direct playback · original file";
   await loadSubtitles(item,v,transcodeStart,epoch);if(epoch!==playEpoch||active!==item)return;
   v.onloadedmetadata=()=>{if(epoch===playEpoch&&active===item){if(!convert&&progress.position_ms&&!progress.completed&&Number.isFinite(v.duration))v.currentTime=Math.min(progress.position_ms/1000,v.duration);playing=true;if(fromQueue)v.play().catch(()=>playerStatus("Press play to continue the queue."));}};
-  v.src="/api/media/"+item.id+(convert?"/transcode?start_ms="+transcodeStart+"&height="+height+(audioStream===null?"":"&audio_stream="+audioStream):"/stream");
+  v.src="/api/media/"+item.id+(convert?"/transcode?start_ms="+transcodeStart+"&height="+height+(audioStream===null?"":"&audio_stream="+audioStream)+(toneMap?"&tone_map=true":""):"/stream");
   saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
 }
 function clearSlideshowTimer(){if(slideshowTimer!==null){clearTimeout(slideshowTimer);slideshowTimer=null;}}
@@ -308,7 +322,7 @@ async function playCurrentGroup(){if(!facet||!group)return;const selectedGroup=g
   if(!list.length)throw Error("No available titles in this group.");await startQueue(list);
 }
 function scheduleSlideshow(){clearSlideshowTimer();if(!slideshowRunning||!allPhotos()||!active?.content_type.startsWith("image/"))return;slideshowTimer=setTimeout(()=>{slideshowTimer=null;nextTrack(true).catch(e=>{slideshowRunning=false;updateQueueControls();playerStatus(e.message);});},3000);}
-async function nextTrack(automatic=false){if(queuePosition<0)return;clearSlideshowTimer();if(automatic&&repeatMode==="one"&&!allPhotos()){const epoch=playEpoch,item=queue[queuePosition];playing=false;await api("/api/media/"+item.id+"/progress",{method:"PUT",body:JSON.stringify({position_ms:0,duration_ms:null,completed:false})});if(epoch===playEpoch&&queue[queuePosition]===item)await play(item,true);return;}
+async function nextTrack(automatic=false){if(queuePosition<0)return;clearSlideshowTimer();if(automatic&&repeatMode==="one"&&!allPhotos()){const epoch=playEpoch,item=queue[queuePosition],tone=toneActive,height=toneHeight;playing=false;await api("/api/media/"+item.id+"/progress",{method:"PUT",body:JSON.stringify({position_ms:0,duration_ms:null,completed:false})});if(epoch===playEpoch&&queue[queuePosition]===item)await play(item,true,tone,height,tone,tone?0:null);return;}
   const next=queuePosition+1;if(next<queue.length)queuePosition=next;else if(repeatMode==="all")queuePosition=0;else{slideshowRunning=false;updateQueueControls();return;}await play(queue[queuePosition],true);
 }
 async function previousTrack(){if(queuePosition<0)return;clearSlideshowTimer();if(queuePosition>0)queuePosition--;else if(repeatMode==="all")queuePosition=queue.length-1;else return;await play(queue[queuePosition],true);}
@@ -318,9 +332,9 @@ $("prev-track").onclick=run(previousTrack);$("shuffle").onclick=toggleShuffle;$(
 $("photo").addEventListener("error",()=>{if(active?.content_type.startsWith("image/")&&$("photo").getAttribute("src")==="/api/media/"+active.id+"/stream"){slideshowRunning=false;clearSlideshowTimer();updateQueueControls();playerStatus("This photo could not be opened. Try another title or original format.");}});
 $("video").addEventListener("pause",()=>saveProgress().catch(()=>{}));
 $("video").addEventListener("ended",()=>{const epoch=playEpoch;saveProgress().then(()=>{if(epoch===playEpoch)return nextTrack(true);}).catch(()=>{});});
-$("video").addEventListener("error",()=>{if(active&&$("video").getAttribute("src")&&!active.content_type.startsWith("image/")){$("playback-options").open=true;playerStatus(fastState?"Fast stream could not play. Try another fixed quality or the original.":transcoded?"Conversion could not play. Check the configured FFmpeg build and server.":capabilities?.configured?"Direct playback failed. Try Convert for browser.":"Direct playback failed. Configure FFmpeg for conversion.");}});
-$("transcode").onclick=run(()=>active&&play(active,queuePosition>=0,true));
-$("transcode-1080").onclick=run(()=>active&&play(active,queuePosition>=0,true,1080));
+$("video").addEventListener("error",()=>{if(active&&$("video").getAttribute("src")&&!active.content_type.startsWith("image/")){$("playback-options").open=true;if(toneActive)$("tone-map-note").textContent="SDR conversion could not play. No automatic fallback was selected.";playerStatus(toneActive?"HDR-to-SDR conversion could not play. Try original playback or check the configured CPU FFmpeg build.":fastState?"Fast stream could not play. Try another fixed quality or the original.":transcoded?"Conversion could not play. Check the configured FFmpeg build and server.":capabilities?.configured?"Direct playback failed. Try Convert for browser.":"Direct playback failed. Configure FFmpeg for conversion.");}});
+$("transcode").onclick=run(()=>active&&play(active,queuePosition>=0,true,720,toneActive));
+$("transcode-1080").onclick=run(()=>active&&play(active,queuePosition>=0,true,1080,toneActive));
 $("prepare-hls").onclick=run(prepareHls);
 $("cancel-hls").onclick=run(()=>active&&play(active,queuePosition>=0));
 $("quality").onchange=()=>{if(hlsPlayer)hlsPlayer.currentLevel=Number($("quality").value);};

@@ -128,3 +128,7 @@ footer{color:#9ba6b7}.fine{color:#aab3c1}
  .sidebar .sidebar-foot{min-width:0}
 }
 @media(max-width:760px){.sidebar .side-link{white-space:nowrap;overflow:visible;text-overflow:clip}}
+
+#tone-map-panel{flex:1 1 100%;background:linear-gradient(140deg,#2e2930,#181d27 65%);border:1px solid #6b5439;border-radius:12px;margin:.8rem 0;padding:1rem}
+#tone-map-panel h3{font-size:1.08rem;color:#ffd29b}#tone-map-panel p{line-height:1.55;color:#c2cbd7}#tone-map-panel label{display:block;max-width:320px;margin:.7rem 0}#tone-map-panel input,#tone-map-panel select{min-height:44px}
+#tone-map-panel button{min-height:44px}#tone-map-start{background:#e9ad65!important;color:#151719!important;font-weight:750;border-color:#e9ad65!important}

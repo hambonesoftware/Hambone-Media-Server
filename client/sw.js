@@ -1,6 +1,6 @@
 "use strict";
 // Public immutable shell assets only; bump release when shell changes.
-const CACHE="hambone-client-shell-v1.0.0";
+const CACHE="hambone-client-shell-v1.0.0-2";
 const SHELL="/client/";
 const ASSETS=[SHELL,"/client/app.js","/client/style.css","/client/manifest.webmanifest","/client/icon-192.png","/client/icon-512.png","/client/apple-touch-icon.png"];
 const allowed=new Set(ASSETS);
