@@ -12,18 +12,25 @@ import tempfile
 import time
 import urllib.request
 import pexpect
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
+from fixture_art import artwork
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 binary=pathlib.Path(os.environ.get("HAMBONE_BIN",ROOT/"target/debug/hambone-media-server"))
+def capture(page,name):
+    if os.environ.get("HMS_VISUAL_DIR"):
+        directory=pathlib.Path(os.environ["HMS_VISUAL_DIR"]);directory.mkdir(parents=True,exist_ok=True)
+        page.screenshot(path=str(directory/(name+".png")),animations="disabled")
 with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
     root=pathlib.Path(td);data=root/"data";media=root/"media";media.mkdir()
     # Known native browser-compatible fixture; all content is generated.
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24","-t","6","-c:v","libvpx","-pix_fmt","yuv420p",str(media/"Fixture.webm")],check=True)
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24","-f","lavfi","-i","sine=frequency=430:sample_rate=48000","-f","lavfi","-i","sine=frequency=970:sample_rate=48000","-map","0:v:0","-map","1:a:0","-map","2:a:0","-c:v","libvpx","-c:a","libvorbis","-metadata:s:a:1","title=Alternate audio","-t","4",str(media/"Dual Audio.webm")],check=True)
     # Real adjacent poster fixture, not proprietary art.
-    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=400x600:rate=1","-frames:v","1","-threads","1",str(media/"Fixture-poster.png")],check=True)
-    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=1","-frames:v","1","-threads","1",str(media/"Fixture-fanart.png")],check=True)
+    artwork(media/"Fixture-poster.png",400,600)
+    artwork(media/"Fixture-fanart.png",640,360)
+    artwork(media/"Dual Audio-poster.png",400,600,1)
+    artwork(media/"Dual Audio-fanart.png",640,360,1)
     (media/"Fixture.json").write_text(json.dumps({"title":"Fixture","year":2020,"summary":"Synthetic cinematic fixture"}))
     shutil.copyfile(media/"Fixture.webm",media/"Example Show (2020) S01E01.webm")
     password=secrets.token_urlsafe(20)
@@ -64,7 +71,26 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.locator("#hero").wait_for()
             page.get_by_role("heading",name="Recently added",exact=True).wait_for()
             assert page.locator("#hero-title").inner_text() in ("Dual Audio","Fixture")
+            capture(page,"pwa-home-390")
+            page.locator(".shelf").filter(has=page.get_by_role("heading",name="Recently added",exact=True)).get_by_role("button",name="View all →").click()
+            page.get_by_role("heading",name="Recently added",exact=True).wait_for()
+            page.locator("#kind-filter").select_option("show")
+            expect(page.locator("#media article.card")).to_have_count(1)
+            page.locator("#kind-filter").select_option("movie")
+            expect(page.locator("#media article.card")).to_have_count(2)
             page.get_by_role("button",name="Library",exact=True).click()
+            if os.environ.get("HMS_GROUPS_REQUIRED")=="1":
+                groups=page.request.get(base+"/api/groups?facet=series").json()
+                assert groups["total"]>=1
+                group=groups["items"][0]
+                page.locator("#facet-filter").select_option("series")
+                page.get_by_role("button",name="Open "+group["title"],exact=True).click()
+                expect(page.locator("#group-title")).to_have_text(group["title"])
+                expect(page.locator("#media article.card")).to_have_count(group["count"])
+                capture(page,"pwa-series-390")
+                page.locator("#group-back").click()
+                expect(page.get_by_role("button",name="Open "+group["title"],exact=True)).to_be_visible()
+                page.locator("#facet-filter").select_option("")
             card=page.locator("#media article.card").filter(has=page.get_by_role("heading",name="Fixture",exact=True))
             card.wait_for()
             def until(predicate,label,seconds=30):
@@ -81,14 +107,30 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             until(lambda:card.locator(".poster img").evaluate("i=>i.complete&&i.naturalWidth===400"),"poster not loaded")
             ratio=card.locator(".poster").evaluate("e=>e.getBoundingClientRect().width/e.getBoundingClientRect().height")
             assert abs(ratio-2/3)<.025,ratio
-            card.get_by_role("button",name="Details Fixture").click();page.locator("#detail").wait_for();page.locator("#detail-play").click()
+            card.get_by_role("button",name="Details Fixture").click();page.locator("#detail").wait_for()
+            page.locator("#detail-backdrop img").evaluate("i=>i.decode()")
+            assert page.locator("#detail-backdrop img").evaluate("i=>i.naturalWidth===640")
+            capture(page,"pwa-detail-390")
+            page.locator("#detail-add").click()
+            page.locator("#close-detail").click()
+            page.get_by_role("button",name="Collections").click()
+            page.locator("#collection-name").fill("PWA fixture collection")
+            page.get_by_role("button",name="Save collection").click()
+            page.get_by_text("PWA fixture collection · 1 items").wait_for()
+            capture(page,"pwa-collections-390")
+            page.get_by_role("button",name="Library",exact=True).click()
+            card.get_by_role("button",name="Details Fixture").click()
+            page.locator("#detail-play").click()
             video=page.locator("#video")
             until(lambda:video.evaluate("v=>v.readyState")>=1,"native metadata")
             video.evaluate("v=>v.play()");until(lambda:video.evaluate("v=>v.currentTime")>.4,"native playback")
             video.evaluate("v=>{v.currentTime=2}");until(lambda:video.evaluate("v=>v.currentTime")>=2,"seek")
             video.evaluate("v=>v.pause()")
             page.get_by_role("button",name="Close",exact=True).click()
-            card.get_by_role("button",name="Details Fixture").click();page.locator("#detail-favorite").click()
+            card.get_by_role("button",name="Details Fixture").click()
+            page.locator("#detail-start").wait_for()
+            assert "Resume" in page.locator("#detail-play").inner_text()
+            page.locator("#detail-favorite").click()
             until(lambda:"Favorited" in page.locator("#detail-favorite").inner_text(),"favorite not set")
             page.locator("#close-detail").click()
             page.get_by_role("button",name="Favorites").click();card.wait_for()
@@ -96,6 +138,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.locator("#search").fill("");page.locator("#search").press("Enter")
             dual=page.locator("#media article.card").filter(has=page.get_by_role("heading",name="Dual Audio",exact=True));dual.get_by_role("button",name="Details Dual Audio").click();page.locator("#detail-play").click()
             page.locator("#audio-stream-label").wait_for();page.locator("#audio-stream").select_option("2")
+            capture(page,"pwa-player-390")
             with page.expect_response(lambda r:r.url.endswith("/hls") and r.request.method=="POST") as res:
                 page.locator("#prepare-hls").click()
             assert res.value.status==202 and res.value.json()["audio_stream"]==2
