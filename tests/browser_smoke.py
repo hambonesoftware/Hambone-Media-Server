@@ -264,6 +264,32 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             assert sorted(page.locator("#quality option").all_text_contents()) == ["1080p","360p","720p","Auto"]
             page.locator("#quality").select_option(label="1080p")
             page.get_by_role("button",name="Stop adaptive stream").click()
+            if os.environ.get("HMS_INCREMENTAL_REQUIRED")=="1":
+                # Actual fast playback from selected source offset, with fixed quality.
+                page.locator("#fast-start").wait_for()
+                with page.expect_response(lambda r:r.url.endswith(f"/api/media/{dual_id}/hls") and r.request.method=="POST") as fast:
+                    page.locator("#fast-start").click()
+                req=fast.value.request.post_data_json
+                assert fast.value.status==202 and req["mode"]=="incremental" and req["profile"]=="low"
+                page.get_by_text("Fast stream · 360p fixed",exact=False).wait_for(timeout=90000)
+                until(lambda:video.evaluate("v=>v.readyState")>=1,"fast-stream metadata",30)
+                video.evaluate("v=>v.play()")
+                start=video.evaluate("v=>v.currentTime")
+                until(lambda:video.evaluate("v=>v.currentTime")>start+.3,"fast-stream playback",30)
+                video.evaluate("v=>v.pause()")
+                page.locator("#fast-seek").fill("1.2")
+                with page.expect_response(lambda r:r.url.endswith(f"/api/media/{dual_id}/hls") and r.request.method=="POST") as jump:
+                    page.locator("#fast-jump").click()
+                assert jump.value.request.post_data_json["start_ms"]==1200
+                page.get_by_text("Fast stream · 360p fixed · starts at 1.2 s").wait_for(timeout=90000)
+                with page.expect_response(lambda r:r.url.endswith(f"/api/media/{dual_id}/hls") and r.request.method=="POST") as quality:
+                    page.locator("#fast-profile").select_option("high")
+                assert quality.value.request.post_data_json["profile"]=="high"
+                assert quality.value.request.post_data_json["start_ms"]>=1200
+                page.get_by_text("Fast stream · 720p fixed",exact=False).wait_for(timeout=90000)
+                assert page.locator("#quality-label").is_hidden()
+                capture(page,"desktop-fast-stream-1440")
+                page.get_by_role("button",name="Stop adaptive stream").click()
             page.get_by_role("button",name="Close player").click()
             page.locator("#settings-link").click()
             page.locator("#admin-panel summary").click()

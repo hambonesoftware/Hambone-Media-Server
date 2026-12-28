@@ -146,6 +146,24 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             until(lambda:video.evaluate("v=>v.readyState")>=1,"HLS metadata",30)
             video.evaluate("v=>v.play()");start=video.evaluate("v=>v.currentTime")
             until(lambda:video.evaluate("v=>v.currentTime")>start+.4,"HLS playback")
+            if os.environ.get("HMS_INCREMENTAL_REQUIRED")=="1":
+                page.locator("#cancel-hls").click()
+                page.locator("#fast-start").wait_for()
+                with page.expect_response(lambda r:r.url.endswith("/hls") and r.request.method=="POST") as fast:
+                    page.locator("#fast-start").click()
+                req=fast.value.request.post_data_json
+                assert fast.value.status==202 and req["mode"]=="incremental" and req["profile"]=="low"
+                until(lambda:"Fast stream · 360p fixed" in page.locator("#playback-mode").inner_text(),"fast-stream readiness",120)
+                until(lambda:video.evaluate("v=>v.readyState")>=1,"fast-stream metadata",30)
+                video.evaluate("v=>v.play()");start=video.evaluate("v=>v.currentTime")
+                until(lambda:video.evaluate("v=>v.currentTime")>start+.3,"fast-stream playback")
+                video.evaluate("v=>v.pause()")
+                page.locator("#fast-seek").fill(".5")
+                with page.expect_response(lambda r:r.url.endswith("/hls") and r.request.method=="POST") as jump:
+                    page.locator("#fast-jump").click()
+                assert jump.value.request.post_data_json["start_ms"]==500
+                until(lambda:"starts at 0.5 s" in page.locator("#playback-mode").inner_text(),"fast-stream jump",120)
+                capture(page,"pwa-fast-stream-390")
             page.get_by_role("button",name="Close",exact=True).click()
             cached=page.evaluate("async()=>{const all=[];for(const n of await caches.keys()){for(const r of await(await caches.open(n)).keys())all.push(new URL(r.url).pathname);}return all}")
             assert set(cached)=={"/client/","/client/app.js","/client/style.css","/client/manifest.webmanifest","/client/icon-192.png","/client/icon-512.png","/client/apple-touch-icon.png"},cached
