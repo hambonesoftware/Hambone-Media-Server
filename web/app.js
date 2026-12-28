@@ -15,7 +15,7 @@ async function api(path, options={}){
 const run=fn=>async(...args)=>{try{await fn(...args);}catch(e){status(e.message);}};
 function makeButton(text,fn){const b=document.createElement("button");b.textContent=text;b.type="button";b.onclick=run(fn);return b;}
 function stopPlayer(){playEpoch++;playing=false;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}hlsJob=null;active=null;transcoded=false;transcodeStart=0;clearVideo($("video"));$("photo").removeAttribute("src");$("photo").hidden=true;$("player-card").hidden=true;}
-function loggedOut(){libraryEpoch++;providerAvailable=false;$("provider-panel").hidden=true;if($("media-detail").open)$("media-detail").close();$("media").replaceChildren();$("spotlight").replaceChildren();user=null;libraries=[];collectionIds=[];queue=[];queuePosition=-1;capabilities=null;hlsCapabilities=null;stopPlayer();$("dashboard").hidden=true;$("login").hidden=false;}
+function loggedOut(){libraryEpoch++;providerAvailable=false;$("provider-panel").hidden=true;$("tmdb-credit").hidden=true;if($("media-detail").open)$("media-detail").close();$("media").replaceChildren();$("spotlight").replaceChildren();user=null;libraries=[];collectionIds=[];queue=[];queuePosition=-1;capabilities=null;hlsCapabilities=null;stopPlayer();$("dashboard").hidden=true;$("login").hidden=false;}
 async function showDashboard(profile){user=profile;$("identity").textContent=profile.username+(profile.admin?" · Administrator":" · Viewer");$("scan").hidden=!profile.admin;$("admin-panel").hidden=!profile.admin;$("login").hidden=true;$("dashboard").hidden=false;offset=0;browseAll=false;$("search").value="";$("view").value="";setSettings(false);$("admin-shortcuts").hidden=!profile.admin;
   capabilities=await api("/api/transcode/capabilities").catch(()=>null);
   hlsCapabilities=await api("/api/hls/capabilities").catch(()=>null);
@@ -54,12 +54,13 @@ async function navigate(view="",library="",all=false){offset=0;browseAll=all;$("
 async function mediaPage(params){return api("/api/media?"+new URLSearchParams({limit:"8",offset:"0",...params}));}
 async function loadLibrary(){
   const epoch=++libraryEpoch,data=await api("/api/media?"+query());if(epoch!==libraryEpoch||!user)return;
-  total=data.total;$("media").replaceChildren();const home=!browseAll&&!$("search").value.trim()&&!$("library-filter").value&&!$("view").value&&offset===0;homeShelfActive=home;updateSidebar();
+  total=data.total;$("media").replaceChildren();if(data.items.some(item=>item.metadata_source==="tmdb"))$("tmdb-credit").hidden=false;const home=!browseAll&&!$("search").value.trim()&&!$("library-filter").value&&!$("view").value&&offset===0;homeShelfActive=home;updateSidebar();
   status(total?total+" titles in view":"No matching media. An administrator can scan configured libraries from Settings.");
   if(home){
     $("media").className="library home-shelves";setSpotlight(data.items.find(x=>x.content_type.startsWith("video/"))||data.items[0]);
     const rows=await Promise.all([mediaPage({view:"continue"}),mediaPage({view:"recent"}),...libraries.map(lib=>mediaPage({library:String(lib.id)}))].map(p=>p.catch(()=>({items:[]}))));
     if(epoch!==libraryEpoch||!user)return;
+    if(rows.some(row=>row.items.some(item=>item.metadata_source==="tmdb")))$("tmdb-credit").hidden=false;
     const progresses=await Promise.all(rows[0].items.map(async item=>[item.id,await api("/api/media/"+item.id+"/progress").catch(()=>null)]));if(epoch!==libraryEpoch||!user)return;
     appendShelf("Continue watching",rows[0].items,"continue","",Object.fromEntries(progresses));
     appendShelf("Recently added",rows[1].items,"recent");
@@ -82,7 +83,7 @@ function showDetails(item){const dlg=$("media-detail"),body=$("detail-body"),sce
   body.append(scene,actions);if(!dlg.open)dlg.showModal();
 }
 function providerMessage(message){$("provider-state").textContent=message;}
-async function loadProvider(){const data=await api("/api/admin/metadata/provider").catch(()=>null);providerAvailable=!!data;$("provider-panel").hidden=!providerAvailable;if(!data)return;providerMessage(data.enabled&&data.configured?"Metadata provider enabled.":"Metadata provider disabled.");$("provider-auto").disabled=!data.enabled;}
+async function loadProvider(){const data=await api("/api/admin/metadata/provider").catch(()=>null);providerAvailable=!!data;$("provider-panel").hidden=!providerAvailable;if(!data)return;providerMessage(data.enabled&&data.configured?"Metadata provider enabled.":"Metadata provider disabled.");if(data.enabled&&data.configured)$("tmdb-credit").hidden=false;$("provider-auto").disabled=!data.enabled;}
 async function providerWrite(enabled){const token=$("provider-token").value.trim();$("provider-token").value="";await api("/api/admin/metadata/provider",{method:"PUT",body:JSON.stringify({enabled,...(enabled&&token?{token}:{})})});await loadProvider();}
 function renderCandidates(item,holder,result){holder.replaceChildren();if(!result.candidates?.length){holder.append(el("p","fine","No matching titles found."));return;}for(const c of result.candidates){const row=el("div","account");row.append(el("strong","",c.title+(c.year?" ("+c.year+")":"")),el("p","fine",c.overview||""));row.append(makeButton("Approve this match",async()=>{await api("/api/admin/media/"+item.id+"/metadata/match",{method:"POST",body:JSON.stringify({tmdb_id:c.id})});if($("media-detail").open)$("media-detail").close();status("Metadata match saved.");await loadLibrary();}));holder.append(row);}}
 async function findArtwork(item,body){let holder=body.querySelector(".metadata-candidates");if(!holder){holder=el("section","metadata-candidates");body.append(holder);}holder.textContent="Searching metadata…";const result=await api("/api/admin/media/"+item.id+"/metadata/search",{method:"POST"});renderCandidates(item,holder,result);}

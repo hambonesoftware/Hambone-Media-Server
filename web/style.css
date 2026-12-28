@@ -15,3 +15,4 @@ input,select,textarea{display:block;width:100%;padding:.72rem .8rem;margin-top:.
 
 @media(hover:hover) and (pointer:fine){.tile-actions{opacity:0;transition:opacity .15s}.item:hover .tile-actions,.item:focus-within .tile-actions{opacity:1}}
 @media(hover:none){.tile-actions .quiet{display:none}}
+.tmdb-attribution{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;font-size:.7rem}.tmdb-attribution img{display:inline-block;width:68px;max-height:22px;object-fit:contain}.tmdb-attribution a{display:inline-flex;align-items:center}
