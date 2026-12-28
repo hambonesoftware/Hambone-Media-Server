@@ -72,7 +72,9 @@ with tempfile.TemporaryDirectory(prefix="hms-groups-") as td:
         for group in photos:
             member=members("photo_album",group["key"],admin)["items"][0]
             assert member["kind"]=="photo"
-            assert checked(f"/api/media/{member['id']}/stream",admin).startswith(b"\x89PNG\r\n\x1a\n")
+            original=checked(f"/api/media/{member['id']}/stream",admin)
+            assert original.startswith(b"\x89PNG\r\n\x1a\n")
+            assert checked(f"/api/media/{member['id']}/artwork",admin)==original
         genres=groups("genre",admin)["items"];assert {v["title"] for v in genres}=={"Adventure","Mystery","Jazz"}
         assert next(g["count"] for g in genres if g["title"]=="Adventure")==2
         duplicate=groups("duplicates",admin)["items"];assert len(duplicate)==1 and duplicate[0]["title"]=="Possible duplicate" and duplicate[0]["count"]==2

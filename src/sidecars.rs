@@ -640,6 +640,17 @@ async fn art_response(
         };
         return Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response());
     }
+    // Photos without a separate cover should still have a recognizable card.
+    // Reuse the bounded, validated original photo only for approved bitmap
+    // formats within the artwork size/pixel limit; larger originals remain
+    // playable through the normal authorized stream, not the thumbnail route.
+    if !backdrop && crate::media_mime(&media).is_some_and(|mime| mime.starts_with("image/")) {
+        if let Ok(bytes) = read_bounded(&media, MAX_ARTWORK_BYTES).await {
+            if let Some(mime) = artwork_mime(&media, &bytes) {
+                return Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response());
+            }
+        }
+    }
     crate::tmdb::cached_image(&state, user.id, id, backdrop).await
 }
 

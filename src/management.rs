@@ -39,6 +39,21 @@ pub struct AccountInput {
     username: String,
     password: String,
     admin: bool,
+    // Omitted for historical API compatibility; new GUI sends a least-privilege scope.
+    #[serde(default, deserialize_with = "present_scope")]
+    restricted: Option<bool>,
+    #[serde(default, deserialize_with = "present_scope")]
+    max_rating: Option<i64>,
+    #[serde(default, deserialize_with = "present_scope")]
+    libraries: Option<Vec<i64>>,
+}
+// Missing fields retain legacy semantics. Explicit JSON null is malformed, not legacy omission.
+fn present_scope<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 pub async fn add_account(
     State(state): State<AppState>,
@@ -46,11 +61,36 @@ pub async fn add_account(
     Json(input): Json<AccountInput>,
 ) -> ApiResult<StatusCode> {
     admin(&state, &headers).await?;
+    let password = Zeroizing::new(input.password);
     let username =
         normalize_username(&input.username).ok_or_else(|| ApiError::bad("Invalid username"))?;
-    let password = Zeroizing::new(input.password);
+    let restricted = match input.restricted {
+        Some(value) => value,
+        None if input.max_rating.is_none() && input.libraries.is_none() => false,
+        None => {
+            return Err(ApiError::bad(
+                "Specify restricted for initial access settings",
+            ))
+        }
+    };
+    let max_rating = input.max_rating.unwrap_or(0);
+    let libraries = input.libraries.unwrap_or_default();
     if !(12..=1024).contains(&password.len()) {
         return Err(ApiError::bad("Password must be 12-1024 bytes"));
+    }
+    if !(0..=4).contains(&max_rating) {
+        return Err(ApiError::bad("Invalid rating tier"));
+    }
+    if libraries.len() > 250 {
+        return Err(ApiError::bad("Too many libraries"));
+    }
+    if input.admin && restricted {
+        return Err(ApiError::bad("Administrator access cannot be restricted"));
+    }
+    if !restricted && (max_rating != 0 || !libraries.is_empty()) {
+        return Err(ApiError::bad(
+            "Initial library grants and rating require restricted access",
+        ));
     }
     let permit = state
         .hash_gate
@@ -65,7 +105,21 @@ pub async fn add_account(
     .map_err(|_| ApiError::internal())?
     .map_err(|_| ApiError::internal())?;
     db(&state, move |c| {
-        let n = c.execute(
+        let tx = c.transaction()?;
+        // Validate all requested grants within the same transaction as creation. Any error
+        // rolls back the entire new account, including its password hash and policy.
+        for lid in &libraries {
+            if tx
+                .query_row("SELECT 1 FROM libraries WHERE id=?1", [lid], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?
+                .is_none()
+            {
+                return Err(ApiError::bad("Unknown library"));
+            }
+        }
+        let n = tx.execute(
             "INSERT OR IGNORE INTO users(username,password_hash,admin) VALUES(?1,?2,?3)",
             params![username, h, input.admin],
         )?;
@@ -75,6 +129,22 @@ pub async fn add_account(
                 "Username already exists",
             ));
         }
+        if restricted {
+            let id = tx.last_insert_rowid();
+            tx.execute("INSERT INTO restrictions VALUES(?1)", [id])?;
+            tx.execute(
+                "INSERT INTO rating_limits VALUES(?1,?2)",
+                params![id, max_rating],
+            )?;
+            for lid in libraries {
+                tx.execute(
+                    "INSERT OR IGNORE INTO library_grants VALUES(?1,?2)",
+                    params![id, lid],
+                )?;
+            }
+        }
+        // No independent user row is committed before the access policy.
+        tx.commit()?;
         Ok(())
     })
     .await?;

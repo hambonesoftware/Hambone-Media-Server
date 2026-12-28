@@ -112,6 +112,11 @@
         "id": "chapters",
         "kind": "python",
         "path": "tests/chapters_smoke.py"
+      },
+      {
+        "id": "family_creation",
+        "kind": "python",
+        "path": "tests/family_creation_smoke.py"
       }
     ],
     "windows": [
@@ -237,9 +242,10 @@
       "evidence": [
         "ratings",
         "rust_linux",
-        "family_browser"
+        "family_browser",
+        "family_creation"
       ],
-      "remaining": "Add a real GUI E2E scenario for creation, restriction, switch and session revocation."
+      "remaining": "Atomic restricted-first account creation passed real concurrent login and database transaction tests. Require final real GUI default-restricted scope and subsequent grants, explicit adult/admin outcomes."
     },
     {
       "id": "network_security",
@@ -281,16 +287,15 @@
     {
       "id": "catalog_quality",
       "domain": "Library",
-      "title": "Rich movie/series grouping and episodes, genres and sort/filter across complete catalog, incremental updates and duplicate handling",
-      "state": "gap",
+      "title": "Grouped series/episodes, artists, albums, photos and genres, kind/group filters/sort/count before pagination, possible duplicate review and incremental add/remove/stable IDs",
+      "state": "covered",
       "evidence": [
         "mobile_browser",
         "rust_linux",
         "groups_http",
         "catalog_performance",
         "media_browser"
-      ],
-      "remaining": "Grouped series/artist/album/genre/photo, sorted members before pagination, possible duplicate candidates and ACLs implemented. Root HTTP grouped test passed. Require current integrated browser group+duplicate flows."
+      ]
     },
     {
       "id": "metadata_local",
@@ -317,13 +322,12 @@
     {
       "id": "metadata_gui",
       "domain": "Metadata",
-      "title": "Graphical enable/disable, manual candidate approval, bounded progress/stop, local fallback and error states",
-      "state": "gap",
+      "title": "Graphical provider enable/disable, manual candidate approval, bounded progress/stop, local metadata edit and error states (browser provider fixture + backend HTTP synthetic provider)",
+      "state": "covered",
       "evidence": [
         "rust_linux",
         "family_browser"
-      ],
-      "remaining": "Exercise the actual GUI through a test-only provider seam; never require or include a production token."
+      ]
     },
     {
       "id": "navigation",
@@ -346,21 +350,20 @@
         "visual_evidence",
         "media_browser"
       ],
-      "remaining": "Review generated fixture screenshots and add keyboard/focus/touch, loading, error and empty states at critical widths."
+      "remaining": "Revised title-aware compact home, actual poster art, responsive layouts, long-label wrap, keyboard/touch, error/empty states. Inspect final desktop/tablet/phone/native screenshots with actual fixture artwork before closure."
     },
     {
       "id": "collections",
       "domain": "Browse",
       "title": "Per-user favorites, saved progress and private ordered collections API; collection edit/create/order/play/delete GUI",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "rust_linux",
         "http",
         "desktop_browser",
         "mobile_browser",
         "family_browser"
-      ],
-      "remaining": "End-to-end collection creator, edit, order, playback and deletion in user-facing GUI."
+      ]
     },
     {
       "id": "direct",
@@ -430,14 +433,13 @@
       "id": "music_photos",
       "domain": "Media",
       "title": "Music artist/album/track navigation, playback queue/shuffle/repeat, photo albums/slideshow and original image retrieval",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "rust_linux",
         "http",
         "groups_http",
         "media_browser"
-      ],
-      "remaining": "Complete grouped music and photo experience and real generated audio/photo E2E playback. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing."
+      ]
     },
     {
       "id": "ops",

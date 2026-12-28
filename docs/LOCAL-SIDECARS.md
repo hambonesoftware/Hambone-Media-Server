@@ -86,3 +86,5 @@ and restricted denial, unrelated/symlink subtitle exclusion, parser sanitization
 and malformed/oversized input, image signature/dimension checks, malicious NFO
 DTD rejection, and actual scan metadata precedence. Real physical-client subtitle
 rendering and poster appearance remain separate acceptance checks.
+
+For photo catalogue cards, when no local cover is present, the artwork route can serve the original validated JPEG/PNG/WebP within its bounded image size and dimension limits. Larger or unsupported photos are still available via the authorized original stream; a card falls back rather than loading an unbounded image.

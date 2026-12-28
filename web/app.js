@@ -25,7 +25,7 @@ function loggedOut(){sessionEpoch++;libraryEpoch++;downloadCaps=null;$("download
   for(const id of ["media","spotlight","detail-body","technical-info","collection-list","collection-selection","accounts","sessions","provider-results","sidebar-libraries","resource-status"])$(id).replaceChildren();
   for(const id of ["identity","diagnostics","scan-state","library-info","collection-count","provider-progress","playing-title","status","settings-status","group-title","browse-caption","metadata-heading","browse-kicker"])$(id).textContent="";
   for(const id of ["password","collection-name","provider-token","search"])$(id).value="";
-  for(const id of ["metadata-form","create-account","change-password"])$(id).reset();$("metadata-form").onsubmit=null;$("photo").alt="";
+  for(const id of ["metadata-form","create-account","change-password"])$(id).reset();updateCreateScope();$("metadata-form").onsubmit=null;$("photo").alt="";
   $("library-filter").replaceChildren(new Option("All libraries",""));$("audio-stream").replaceChildren(new Option("Default (first track)",""));delete $("audio-stream").dataset.media;
   user=null;libraries=[];collectionIds=[];queue=[];queuePosition=-1;capabilities=null;hlsCapabilities=null;stopPlayer();$("dashboard").hidden=true;$("login").hidden=false;
 }
@@ -415,7 +415,12 @@ $("refresh").onclick=run(async()=>{await loadLibrary();if(user?.admin&&!$("setti
 $("sessions-refresh").onclick=run(loadSessions);
 $("search-btn").onclick=run(async()=>{offset=0;browseAll=true;setSettings(false);await loadLibrary();});for(const id of ["library-filter","view"])$(id).onchange=$("search-btn").onclick;
 $("search").onkeydown=e=>{if(e.key==="Enter")$("search-btn").click();};document.addEventListener("keydown",e=>{if(e.key==="/"&&!e.ctrlKey&&!e.metaKey&&!["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)&&!document.querySelector("dialog[open]")&&user){e.preventDefault();$("search").focus();}});
-$("create-account").onsubmit=run(async e=>{e.preventDefault();const password=$("new-password").value;$("new-password").value="";await api("/api/admin/users",{method:"POST",body:JSON.stringify({username:$("new-username").value,password,admin:$("new-admin").checked})});e.target.reset();await loadAccounts();status("Local account created.");});
+function updateCreateScope(){const admin=$("new-admin").checked,restricted=$("viewer-restricted").checked;const field=$("new-viewer-scope");field.hidden=admin;field.disabled=admin;$("new-scope-note").textContent=admin?"Administrators can manage the server, accounts and all media.":restricted?"This viewer will not see any media until you grant libraries in their account card.":"This viewer will be able to browse all libraries and ratings.";}
+$("new-admin").onchange=updateCreateScope;$("viewer-restricted").onchange=updateCreateScope;$("viewer-unrestricted").onchange=updateCreateScope;updateCreateScope();
+$("create-account").onsubmit=run(async e=>{e.preventDefault();if(!user?.admin)return;const form=e.target,submit=form.querySelector("button"),password=$("new-password").value,admin=$("new-admin").checked,restricted=$("viewer-restricted").checked;
+  const payload={username:$("new-username").value,password,admin,...(admin?{}:restricted?{restricted:true,libraries:[],max_rating:0}:{restricted:false})};
+  $("new-password").value="";submit.disabled=true;try{await api("/api/admin/users",{method:"POST",body:JSON.stringify(payload)});form.reset();updateCreateScope();await loadAccounts();status(admin?"Administrator created.":restricted?"Restricted viewer created. Grant library access in their account card.":"Unrestricted adult viewer created.");}finally{submit.disabled=false;}
+});
 $("change-password").onsubmit=run(async e=>{e.preventDefault();const payload={current_password:$("old-password").value,new_password:$("change-new-password").value};e.target.reset();await api("/api/auth/password",{method:"POST",body:JSON.stringify(payload)});loggedOut();$("login-status").textContent="Password changed. Sign in again.";});
 $("collection-form").onsubmit=run(async e=>{e.preventDefault();if(!collectionIds.length){status("Choose at least one title for this collection.");return;}await api("/api/collections",{method:"POST",body:JSON.stringify({name:$("collection-name").value,media_ids:collectionIds.map(x=>x.id)})});collectionIds=[];$("collection-name").value="";showSelection();await loadCollections();status("Collection saved.");});
 $("clear-collection").onclick=()=>{collectionIds=[];showSelection();};
