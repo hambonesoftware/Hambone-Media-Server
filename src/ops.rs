@@ -79,6 +79,15 @@ pub struct Diagnostics {
     library_count: i64,
     account_count: i64,
     active_sessions: i64,
+    encoder_active: usize,
+    encoder_limit: usize,
+    ffmpeg_configured: bool,
+    encoder: crate::transcode::Encoder,
+    hls_preparing: usize,
+    hls_ready: usize,
+    hls_failed: usize,
+    downloads_active: usize,
+    downloads_limit: usize,
 }
 pub async fn diagnostics(
     State(state): State<AppState>,
@@ -90,9 +99,23 @@ pub async fn diagnostics(
             "Administrator required",
         ));
     }
+    // Aggregate only; no media paths, usernames, tokens, or job URLs.
+    let (encoder_active, encoder_limit, ffmpeg_configured, encoder) =
+        state.transcoder.diagnostics();
+    let (hls_preparing, hls_ready, hls_failed) = state.hls.diagnostics()?;
+    let (downloads_active, downloads_limit) = state.downloads.diagnostics()?;
     Ok(Json(
-        db(&state, |c| {
+        db(&state, move |c| {
             Ok(Diagnostics {
+                encoder_active,
+                encoder_limit,
+                ffmpeg_configured,
+                encoder,
+                hls_preparing,
+                hls_ready,
+                hls_failed,
+                downloads_active,
+                downloads_limit,
                 media_count: c.query_row(
                     "SELECT count(*) FROM media WHERE present=1",
                     [],

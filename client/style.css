@@ -33,3 +33,10 @@
 #airplay{min-height:44px;background:#252b36;color:#f0e6d8;border:1px solid #414855;border-radius:8px}
 #airplay-panel p{flex:1 1 200px;margin:0;color:#aab3c1;font-size:.8rem}
 #downloads-panel{background:#171b24;padding:1rem;border:1px solid #343b4a;border-radius:12px}#downloads-panel button{min-height:44px;margin:.2rem}
+
+#chapters-panel{border:1px solid #343b4a;border-radius:12px;background:#171b24;padding:1rem;margin:.8rem 0}
+#chapters-panel h3{font-size:1.08rem}#chapter-note{margin:.45rem 0;color:#aab3c1}
+#chapter-list{display:grid;gap:.35rem;max-height:260px;overflow:auto;padding:.2rem}
+#chapter-list .chapter-button{width:100%;text-align:left;min-height:44px;margin:0;background:#252b36;color:#e4eaf4;border:1px solid #414855;font-size:.85rem;overflow-wrap:anywhere}
+#compatibility-notice{padding:.8rem;border-radius:9px;border:1px solid #876847;background:#3c3025;color:#f5d7ad;line-height:1.5;margin:.7rem 0}
+#chapters-panel{flex:1 1 100%}

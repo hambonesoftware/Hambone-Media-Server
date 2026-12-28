@@ -1,7 +1,7 @@
 //! Native HWND setup/settings dialog. No console, scripts or password arguments.
 use hambone_media_server::gui_setup::{self, GuiSettings};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     ffi::OsStr,
     mem::{size_of, zeroed},
     net::{IpAddr, Ipv4Addr},
@@ -12,7 +12,12 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    Graphics::Gdi::{GetStockObject, COLOR_WINDOW, DEFAULT_GUI_FONT},
+    Graphics::Gdi::{
+        CreateFontW, DeleteObject, GetStockObject, GetSysColor, GetSysColorBrush, SetBkColor,
+        SetTextColor, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
+        DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_QUALITY, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD,
+        HDC, HFONT, OUT_DEFAULT_PRECIS,
+    },
     NetworkManagement::IpHelper::{
         GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
         GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
@@ -31,7 +36,7 @@ use windows_sys::Win32::{
             OFN_PATHMUSTEXIST, OPENFILENAMEW,
         },
         Controls::BST_CHECKED,
-        Input::KeyboardAndMouse::{EnableWindow, SetFocus},
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled, SetFocus},
         Shell::{
             FOLDERID_Videos, SHBrowseForFolderW, SHGetKnownFolderPath, SHGetPathFromIDListW,
             ShellExecuteW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
@@ -40,6 +45,77 @@ use windows_sys::Win32::{
     },
 };
 use zeroize::{Zeroize, Zeroizing};
+
+const BRAND_HEADER: i32 = 1000;
+struct DialogFonts {
+    body: HFONT,
+    header: HFONT,
+}
+impl Drop for DialogFonts {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.body.is_null() {
+                DeleteObject(self.body);
+            }
+            if !self.header.is_null() {
+                DeleteObject(self.header);
+            }
+        }
+    }
+}
+thread_local! { static FONTS:OnceCell<DialogFonts>=const{OnceCell::new()}; }
+fn dialog_font(title: bool) -> HFONT {
+    FONTS.with(|fonts| {
+        let fonts = fonts.get_or_init(|| unsafe {
+            let face = wide("Segoe UI");
+            let make = |height, weight| {
+                CreateFontW(
+                    height,
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    OUT_DEFAULT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    DEFAULT_QUALITY as u32,
+                    FF_DONTCARE as u32,
+                    face.as_ptr(),
+                )
+            };
+            DialogFonts {
+                body: make(-15, FW_NORMAL as i32),
+                header: make(-24, FW_SEMIBOLD as i32),
+            }
+        });
+        let font = if title { fonts.header } else { fonts.body };
+        if font.is_null() {
+            unsafe { GetStockObject(DEFAULT_GUI_FONT) as HFONT }
+        } else {
+            font
+        }
+    })
+}
+fn static_color(w: WPARAM, l: LPARAM) -> LRESULT {
+    // Use the user's actual Windows colors, including high-contrast themes.
+    // Static labels use the same window background instead of gray boxes.
+    unsafe {
+        let dc = w as HDC;
+        SetTextColor(
+            dc,
+            GetSysColor(if IsWindowEnabled(l as HWND) != 0 {
+                COLOR_WINDOWTEXT
+            } else {
+                COLOR_GRAYTEXT
+            }),
+        );
+        SetBkColor(dc, GetSysColor(COLOR_WINDOW));
+        GetSysColorBrush(COLOR_WINDOW) as LRESULT
+    }
+}
 
 const MEDIA: i32 = 10;
 const MEDIA_BROWSE: i32 = 11;
@@ -206,7 +282,7 @@ fn update_summary(hwnd: HWND, admin_exists: bool) {
         path(hwnd, FFPROBE).ok().flatten(),
     ) {
         (Some(_), Some(_)) => "FFmpeg and FFprobe found/configured",
-        (None, None) => "Optional conversion tools not configured (direct playback still works)",
+        (None, None) => "Optional FFmpeg tools not configured; direct playback works",
         _ => "One optional conversion tool configured",
     };
     let fallback = if checked(hwnd, LAN) {
@@ -340,7 +416,7 @@ fn control(
             null(),
         );
         if !c.is_null() {
-            SendMessageW(c, WM_SETFONT, GetStockObject(DEFAULT_GUI_FONT) as usize, 1);
+            SendMessageW(c, WM_SETFONT, dialog_font(id == BRAND_HEADER) as usize, 1);
         }
         c
     }
@@ -472,7 +548,7 @@ fn private_addresses() -> Vec<Ipv4Addr> {
                         {
                             let raw = (*sa.lpSockaddr.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr;
                             let ip = Ipv4Addr::from(raw.to_ne_bytes());
-                            if ip.is_private() && !result.contains(&ip) {
+                            if gui_setup::supported_private_ipv4(ip) && !result.contains(&ip) {
                                 result.push(ip);
                             }
                         }
@@ -585,8 +661,8 @@ fn save(hwnd: HWND, w: &Wizard) -> Result<(), String> {
             .trim()
             .parse::<Ipv4Addr>()
             .ok()
-            .filter(|ip| ip.is_private())
-            .ok_or("Enter the PC's specific private IPv4 address, e.g. 192.168.1.50.")?;
+            .filter(|ip| gui_setup::supported_private_ipv4(*ip))
+            .ok_or("Enter the PC's home-network or preconfigured private VPN IPv4 address.")?;
         // Check that this actual local interface and port can bind before creating certs.
         std::net::TcpListener::bind((ip,port)).map_err(|_|"Cannot bind the specified private address/port. Check the PC IP and choose a free port.".to_string())?;
         bind = ip.into();
@@ -606,7 +682,7 @@ fn save(hwnd: HWND, w: &Wizard) -> Result<(), String> {
         let (cert, key) = if let Some(values) = reused {
             values
         } else {
-            if message(hwnd,"Create a new private local HTTPS certificate? You must install and explicitly trust only its public root certificate on your iPhone. Hambone will not change trust stores or network/firewall settings.",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK{return Err("Certificate creation cancelled.".into());}
+            if message(hwnd,"Create a new private HTTPS certificate for this exact local IP? Use private VPN only if already configured and trusted. Install and trust only the public root certificate on your own iPhone. Hambone will not install a VPN or change routing, trust stores or firewall settings.",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK{return Err("Certificate creation cancelled.".into());}
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -648,6 +724,7 @@ fn save(hwnd: HWND, w: &Wizard) -> Result<(), String> {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_CTLCOLORSTATIC => return static_color(wparam, lparam),
         WM_CLOSE => {
             set(hwnd, PASS, "");
             set(hwnd, CONFIRM, "");
@@ -806,12 +883,12 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
         control(
             hwnd,
             "STATIC",
-            "Welcome to Hambone — choose media, set a local password, and start.",
-            0,
+            "Hambone Media  |  Set up your library",
+            BRAND_HEADER,
             20,
-            16,
+            11,
             680,
-            25,
+            32,
             0,
         );
         label(hwnd, "Primary media folder", 20, 54, 180);
@@ -836,7 +913,7 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
         control(
             hwnd,
             "BUTTON",
-            "Optional: enable private HTTPS for iPhone / home network",
+            "Optional: private HTTPS for iPhone / home network / private VPN",
             LAN,
             20,
             252,
@@ -844,7 +921,7 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
             28,
             WS_TABSTOP | BS_AUTOCHECKBOX as u32,
         );
-        label(hwnd, "PC private IPv4 (select/type)", 20, 288, 180);
+        label(hwnd, "Private IPv4 address", 20, 288, 180);
         control(
             hwnd,
             "COMBOBOX",
@@ -1049,7 +1126,16 @@ pub fn network_info(parent: HWND, data: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn add_library(parent: HWND, data: &Path) -> Result<(), String> {
+pub fn add_library(parent: HWND, data: &Path, kind: &str) -> Result<(), String> {
+    let label = match kind {
+        "mixed" => "mixed-media",
+        "movies" => "movies",
+        "tv" => "TV shows",
+        "music" => "music",
+        "photos" => "photos",
+        "home" => "home videos",
+        _ => return Err("Unsupported library type".into()),
+    };
     let Some(root) = choose_folder(parent, "Choose an additional media library") else {
         return Ok(());
     };
@@ -1060,7 +1146,7 @@ pub fn add_library(parent: HWND, data: &Path) -> Result<(), String> {
     if message(
         parent,
         &format!(
-            "Add mixed-media library '{name}'?
+            "Add {label} library '{name}'?
 
 {}",
             root.display()
@@ -1068,7 +1154,7 @@ pub fn add_library(parent: HWND, data: &Path) -> Result<(), String> {
         MB_OKCANCEL | MB_ICONQUESTION,
     ) == IDOK
     {
-        gui_setup::add_library(data, name, "mixed", &root).map_err(|e| e.to_string())?;
+        gui_setup::add_library(data, name, kind, &root).map_err(|e| e.to_string())?;
         message(
             parent,
             "Library added. Start the server and scan using its dashboard.",
@@ -1077,67 +1163,228 @@ pub fn add_library(parent: HWND, data: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn backup(parent: HWND, data: &Path) -> Result<(), String> {
-    let destination = unsafe {
+const DB_PATH: i32 = 201;
+const DB_BROWSE: i32 = 202;
+const DB_ACTION: i32 = 203;
+const DB_CANCEL: i32 = 204;
+const DB_NOTE: i32 = 205;
+struct DatabaseDialog {
+    data: PathBuf,
+    restore: bool,
+    result: bool,
+}
+thread_local! { static DB_UI:RefCell<Option<DatabaseDialog>>=const{RefCell::new(None)}; }
+
+fn choose_database_file(hwnd: HWND, restore: bool) -> Option<PathBuf> {
+    unsafe {
         let mut buffer = vec![0u16; 32768];
-        let name = wide("hambone-backup.sqlite3");
-        buffer[..name.len()].copy_from_slice(&name);
+        let initial = wide(
+            text(hwnd, DB_PATH)
+                .ok()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        );
+        if initial.len() <= buffer.len() {
+            buffer[..initial.len()].copy_from_slice(&initial);
+        }
         let filter = wide("SQLite database\0*.sqlite3\0All files\0*.*\0");
         let extension = wide("sqlite3");
+        let title = wide(if restore {
+            "Choose a Hambone backup"
+        } else {
+            "Choose where to save a private backup"
+        });
         let mut info: OPENFILENAMEW = zeroed();
         info.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-        info.hwndOwner = parent;
-        info.lpstrFilter = filter.as_ptr();
-        info.lpstrFile = buffer.as_mut_ptr();
-        info.nMaxFile = buffer.len() as u32;
-        info.lpstrDefExt = extension.as_ptr();
-        info.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if GetSaveFileNameW(&mut info) == 0 {
-            return Ok(());
-        }
-        PathBuf::from(String::from_utf16_lossy(
-            &buffer[..buffer.iter().position(|x| *x == 0).unwrap_or(buffer.len())],
-        ))
-    };
-    gui_setup::backup_database(data, &destination).map_err(|e| e.to_string())?;
-    message(
-        parent,
-        &format!(
-            "Local database backup saved. Keep it private:
-{}",
-            destination.display()
-        ),
-        MB_OK | MB_ICONINFORMATION,
-    );
-    Ok(())
-}
-
-/// Explicit native backup picker. Never replace local data without confirmation;
-/// the backend retains a verified pre-restore recovery database.
-pub fn restore(parent: HWND, data: &Path) -> Result<bool, String> {
-    let source = unsafe {
-        let mut buffer = vec![0u16; 32768];
-        let filter = wide("SQLite database\0*.sqlite3\0All files\0*.*\0");
-        let title = wide("Choose a Hambone backup");
-        let mut info: OPENFILENAMEW = zeroed();
-        info.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-        info.hwndOwner = parent;
+        info.hwndOwner = hwnd;
         info.lpstrFilter = filter.as_ptr();
         info.lpstrTitle = title.as_ptr();
         info.lpstrFile = buffer.as_mut_ptr();
         info.nMaxFile = buffer.len() as u32;
-        info.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if GetOpenFileNameW(&mut info) == 0 {
-            return Ok(false);
+        info.lpstrDefExt = extension.as_ptr();
+        info.Flags =
+            OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | if restore { OFN_FILEMUSTEXIST } else { 0 };
+        let ok = if restore {
+            GetOpenFileNameW(&mut info)
+        } else {
+            GetSaveFileNameW(&mut info)
+        };
+        if ok == 0 {
+            return None;
         }
-        PathBuf::from(String::from_utf16_lossy(
-            &buffer[..buffer.iter().position(|x| *x == 0).unwrap_or(buffer.len())],
-        ))
-    };
-    if message(parent, "Restore the selected local backup?\n\nYour existing database will be retained in a private recovery snapshot. Current accounts, metadata and watch state will be replaced with the backup, and all sessions will be invalidated. Media files and launcher settings stay unchanged. The server will remain stopped until you start it.", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
-        return Ok(false);
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buffer[..buffer.iter().position(|v| *v == 0).unwrap_or(buffer.len())],
+        )))
     }
-    let prior = gui_setup::restore_database(data, &source).map_err(|e| e.to_string())?;
-    message(parent, &format!("Database restored. Start the server and sign in again.\n\nPrevious database retained here:\n{}", prior.display()), MB_OK | MB_ICONINFORMATION);
-    Ok(true)
+}
+unsafe extern "system" fn database_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_CTLCOLORSTATIC {
+        return static_color(w, l);
+    }
+    if msg == WM_CLOSE {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    if msg != WM_COMMAND {
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
+    match (w&0xffff) as i32 {
+        DB_CANCEL => {DestroyWindow(hwnd);},
+        DB_BROWSE => DB_UI.with(|cell|{
+            if let Ok(state)=cell.try_borrow(){if let Some(state)=state.as_ref(){
+                if let Some(chosen)=choose_database_file(hwnd,state.restore){set(hwnd,DB_PATH,chosen);}
+            }}
+        }),
+        DB_ACTION => DB_UI.with(|cell|{
+            if let Ok(mut state)=cell.try_borrow_mut(){if let Some(state)=state.as_mut(){
+                let Some(selected)=path(hwnd,DB_PATH).ok().flatten() else {set(hwnd,DB_NOTE,"Choose a backup file or destination first.");return;};
+                if !selected.is_absolute(){set(hwnd,DB_NOTE,"Choose an absolute local path.");return;}
+                if state.restore && message(hwnd,"Restore the selected backup?\n\nCurrent accounts, metadata and watch state are replaced by the backup. Current database is retained as a private recovery snapshot; all sessions are invalidated. Media files and launcher settings stay unchanged. The server remains stopped.",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES{return;}
+                let result=if state.restore {
+                    gui_setup::restore_database(&state.data,&selected).map(|prior|format!("Database restored. Start the server and sign in again.\n\nPrevious database retained here:\n{}",prior.display()))
+                } else {
+                    gui_setup::backup_database(&state.data,&selected).map(|_|format!("Private backup saved:\n{}\n\nKeep it private.",selected.display()))
+                };
+                match result {
+                    Ok(text)=>{state.result=true;message(hwnd,&text,MB_OK|MB_ICONINFORMATION);DestroyWindow(hwnd);},
+                    Err(e)=>{set(hwnd,DB_NOTE,"Operation did not complete. You can choose another path and retry.");message(hwnd,&e.to_string(),MB_OK|MB_ICONWARNING);}
+                }
+            }}
+        }),
+        _=>return DefWindowProcW(hwnd,msg,w,l)
+    }
+    0
+}
+fn database_dialog(parent: HWND, data: &Path, restore: bool) -> Result<bool, String> {
+    let title = if restore {
+        "Restore a backup"
+    } else {
+        "Back up your library database"
+    };
+    let class = wide("HamboneDatabaseWindow");
+    unsafe {
+        let instance = GetModuleHandleW(null());
+        let mut wc: WNDCLASSW = zeroed();
+        wc.hInstance = instance;
+        wc.lpfnWndProc = Some(database_proc);
+        wc.lpszClassName = class.as_ptr();
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        wc.hbrBackground = (COLOR_WINDOW + 1) as _;
+        RegisterClassW(&wc);
+        let (width, height) = (650, 285);
+        let hwnd = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            class.as_ptr(),
+            wide(title).as_ptr(),
+            WS_CAPTION | WS_SYSMENU,
+            ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0),
+            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+            width,
+            height,
+            parent,
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err("Could not open database window".into());
+        }
+        DB_UI.with(|cell| {
+            *cell.borrow_mut() = Some(DatabaseDialog {
+                data: data.to_owned(),
+                restore,
+                result: false,
+            })
+        });
+        control(hwnd, "STATIC", title, BRAND_HEADER, 20, 10, 600, 32, 0);
+        control(
+            hwnd,
+            "STATIC",
+            if restore {
+                "Choose an existing private Hambone snapshot. Your current database will be retained."
+            } else {
+                "Save a private snapshot of accounts, library metadata and watch state; media files are not copied."
+            },
+            0,
+            20,
+            47,
+            600,
+            40,
+            0,
+        );
+        label(
+            hwnd,
+            if restore {
+                "Backup file"
+            } else {
+                "Destination"
+            },
+            20,
+            93,
+            570,
+        );
+        edit(hwnd, DB_PATH, 20, 116, 490, 0);
+        button(hwnd, "Browse…", DB_BROWSE, 520, 115, 100);
+        control(
+            hwnd,
+            "STATIC",
+            "Keep backups private. No media files are changed.",
+            DB_NOTE,
+            20,
+            153,
+            600,
+            40,
+            0,
+        );
+        button(
+            hwnd,
+            if restore {
+                "Restore backup"
+            } else {
+                "Create backup"
+            },
+            DB_ACTION,
+            356,
+            207,
+            150,
+        );
+        button(hwnd, "Cancel", DB_CANCEL, 520, 207, 100);
+        if !restore {
+            let tick = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            set(
+                hwnd,
+                DB_PATH,
+                data.join(format!("hambone-backup-{tick}.sqlite3")),
+            );
+        }
+        EnableWindow(parent, 0);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus(get(hwnd, DB_PATH));
+        let mut msg: MSG = zeroed();
+        while IsWindow(hwnd) != 0 {
+            let n = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if n <= 0 {
+                if n == 0 {
+                    PostQuitMessage(msg.wParam as i32);
+                }
+                break;
+            }
+            if IsDialogMessageW(hwnd, &msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        EnableWindow(parent, 1);
+        Ok(DB_UI.with(|cell| cell.borrow_mut().take().is_some_and(|s| s.result)))
+    }
+}
+pub fn backup(parent: HWND, data: &Path) -> Result<(), String> {
+    database_dialog(parent, data, false).map(|_| ())
+}
+pub fn restore(parent: HWND, data: &Path) -> Result<bool, String> {
+    database_dialog(parent, data, true)
 }

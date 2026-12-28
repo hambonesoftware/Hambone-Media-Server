@@ -31,6 +31,11 @@ expected={
   "pwa-download-detail-390":(390,844),
   "desktop-duplicates-1440":(1440,900),
   "pwa-duplicates-390":(390,844),
+  "desktop-playback-recovery-1440":(1440,900),
+  "desktop-chapters-1440":(1440,900),
+  "desktop-fast-chapter-1440":(1440,900),
+  "pwa-playback-recovery-390":(390,844),
+  "pwa-chapters-390":(390,844),
 }
 for name,size in expected.items():
     path=folder/(name+".png")

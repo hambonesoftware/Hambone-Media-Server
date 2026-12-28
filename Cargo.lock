@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "hambone-media-server"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "hambone-media-tray"
-version = "0.7.0"
+version = "1.0.0"
 dependencies = [
  "hambone-media-server",
  "rand 0.8.8",

@@ -41,6 +41,16 @@ impl Drop for Lease {
     }
 }
 impl Manager {
+    pub(crate) fn diagnostics(&self) -> ApiResult<(usize, usize)> {
+        Ok((
+            self.0
+                .lock()
+                .map_err(|_| ApiError::internal())?
+                .active
+                .len(),
+            GLOBAL_ACTIVE,
+        ))
+    }
     fn acquire(&self, account: i64) -> ApiResult<Lease> {
         let mut state = self.0.lock().map_err(|_| ApiError::internal())?;
         let now = Instant::now();

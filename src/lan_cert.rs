@@ -30,10 +30,9 @@ fn new_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 pub fn generate(ip: Ipv4Addr, directory: &Path) -> anyhow::Result<()> {
-    // Deliberately narrower than the manual server policy: only home private
-    // IPv4 addresses or loopback (use loopback only for development tests).
-    if !(ip.is_private() || ip.is_loopback()) {
-        bail!("Choose a private LAN IPv4 address (or loopback for tests)");
+    // Only private LAN/RFC6598 overlay IPv4, plus loopback fixtures.
+    if !(crate::gui_setup::supported_private_ipv4(ip) || ip.is_loopback()) {
+        bail!("Choose a private LAN or preconfigured overlay IPv4 address (or loopback for tests)");
     }
     if !directory.is_absolute() {
         bail!("Certificate output directory must be an absolute local path");
@@ -120,5 +119,13 @@ mod tests {
         assert!(generate("127.0.0.1".parse().unwrap(), &out).is_err());
         assert_eq!(fs::read(out.join("server-key.pem")).unwrap(), previous);
         assert_eq!(fs::read_dir(out).unwrap().count(), 4);
+        let overlay = t.path().join("overlay");
+        generate("100.64.2.3".parse().unwrap(), &overlay).unwrap();
+        assert!(overlay.join("hambone-root.cer").is_file());
+        assert!(generate(
+            "100.128.2.3".parse().unwrap(),
+            &t.path().join("not-overlay")
+        )
+        .is_err());
     }
 }

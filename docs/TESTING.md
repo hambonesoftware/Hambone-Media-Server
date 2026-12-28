@@ -1,78 +1,69 @@
-# Verification
+# Test evidence and release gate
 
-## Native 0.4 baseline verification
+## Flagship workflow
 
-Verified on Linux using synthetic media and disposable accounts, not the
-owner's PC or media:
+The source of truth is the machine-readable `tests/flagship_features.json`.
+A feature is covered only when the corresponding real tests execute and
+pass; incomplete required features remain explicit gaps. Device-dependent
+acceptance is distinguished from automated evidence.
 
-- Twenty-one Rust tests with real FFmpeg enabled: authentication, direct byte
-  ranges, path traversal, host/origin and cookie policy, login rate limiting,
-  library isolation, session-specific revocation, favorites and collections,
-  metadata precedence (local JSON/NFO/manual), safe sidecar caption/artwork
-  retrieval, password changes, backup/restore, fixed hardware profile
-  arguments, actual progressive FFmpeg conversion and cancellation, HLS job
-  ownership, safe manifest/filename parsing, aligned multi-segment 360p/720p/1080p
-  encodes and decoding of all three variants.
-- Real binary HTTP smoke covers login/logout and range bytes, FFprobe
-  technical inspection, actual H.264 fragmented MP4, real HLS master,
-  all three variants verified by FFprobe as H.264 at their advertised heights,
-  unauthenticated and cross-account job denial, cancellation, local
-  subtitle/artwork and embedded text track delivery with shifted cue timing,
-  favorites/collections and saved progress.
-- Real binary HTTPS smoke checks trusted ephemeral CA, private HTTPS
-  transport, hostname/port/origin checks, Secure cookies, logout, unsafe
-  binding rejection and rate limit spoof protection.
-- JavaScript source syntax checked. Bundled hls.js is the unmodified
-  integrity-verified npm 1.7.5 light distribution.
-- 0.2 Windows and Linux build/actual HTTP/HTTPS CI passed. Initial Chromium
-  test hit Playwright string-eval incompatibility with the server's
-  deliberate unsafe-eval prohibition; the test now polls from Python without
-  relaxing script CSP. The new browser job exercises seek/resume and HLS.
-  Check Actions for the actual 0.3 outcome; browser UI or ABR switching should
-  only be marked verified when that corresponding test passes.
-- GPU profile arguments are tested, but actual GPU acceleration requires a
-  supported local GPU, installed driver and FFmpeg build. Startup runs a
-  real synthetic GPU encode before enabling the chosen profile. Physical
-  Windows install/launcher, LAN client and iOS acceptance are not verified.
-  TV/DVR and iOS PWA excluded.
+`.github/workflows/flagship.yml` executes:
 
-- Native first-run setup smoke creates an administrator via hidden password
-  prompt, saves private launcher settings and preserves them on repeat.
-- Tray's native Windows crate cross-target type-check and config parser test
-  are part of verification; the actual local marker shutdown smoke checks
-  normal server termination. Real Windows desktop icon/menu is not visually
-  tested on the operator's PC. Windows Actions must build both executables.
+- Linux: locked Rust all-target tests with **real** FFmpeg and FFprobe fixtures,
+  actual binary HTTP/HTTPS, media decoding, full HD and adaptive preparation,
+  selectable tracks, fast-stream initial decoded segment before final encoding,
+  current media/account permissions and cancellation, explicit download policy
+  and active interruption, metadata provider simulation and chapters,
+  grouped library queries, catalogue mutation and measured timings,
+  actual separately built pinned 0.7 executable upgrade/restore.
+- Windows: locked Rust build, actual Explorer and native HWND setup with
+  default choices, folder dialog, one executable/owned child, startup
+  opt-in (in disposable runner only), stop/restart, backup and restore
+  with retained snapshot, and native setup screenshots. A skipped native GUI
+  is a **failure**, not visual acceptance.
+- Browser: actual loopback server, generated video/audio/PNG files, desktop,
+  tablet-sized layout and touch-capable 390px viewport. Real login, library
+  scan, posters/backdrops/details, search, groups, duplicate candidate review,
+  queue/shuffle/repeat/photo slideshow, source playback/seek/resume, conversion,
+  adaptive and fast playback, chapters and error/recovery, rating/library
+  permissions, sessions, metadata edit, opt-in original download and shell
+  cache privacy. The GUI metadata-provider flow uses an isolated simulated
+  provider; credentials from a real owner aren't used. Actual browser timing
+  and inspected screenshots have their own proof. The app does not cache
+  private media, tokens or library metadata in its service worker.
 
-## 0.5 regression checks
+Candidate results are not release artifacts. Final release mode requires
+all required product gaps closed as well as exact same-commit/same-attempt
+passing reports. The package includes the coverage report. The gate's own
+unit tests validate missing/skip/stale/mismatched failures. Review the
+screen captures separately; PNG integrity is not aesthetic acceptance.
+See [FLAGSHIP-ACCEPTANCE.md](FLAGSHIP-ACCEPTANCE.md).
 
-The new milestone checks explicit audio stream selection with generated diagnostic tones, independently decoded progressive and HLS output, local metadata and rating filters, and denial of cached HLS and other media endpoints after tightening a restricted account’s rating. Run the full suite before treating a new package as validated.
+## Repeat on test equipment
 
-## 0.6 PWA regression checks
-
-The independently pinned client snapshot is embedded in the executable; explicit reviewed overrides must pass the allowlisted loader. New tests check correct static types, service worker scope, generated private CA/leaf certificate validation and trusted HTTPS without modifying trust stores. Mobile viewport browser tests cover local login, direct and adaptive playback, selected audio, favorites/search, offline shell-only behavior, and cache exclusion for protected data; physical Safari and Windows LAN operation still require acceptance on the actual devices.
-
-The single-HMS regression tests the same binary's hidden engine mode, local account, ownership nonce and graceful stop. Windows CI builds one GUI executable and runs a native setup/child/login/exit smoke if an Explorer notification area is available; a skip does not establish UI acceptance.
-
-## Repeat locally
+Required prerequisites: official Rust toolchain, trusted FFmpeg/FFprobe,
+OpenSSL, Python pexpect, Playwright Chromium, native Windows Explorer
+and Pillow for native screenshot capture. Only use generated disposable
+test data and a new profile.
 
 ```sh
-cargo fmt --check
-HAMBONE_TEST_FFMPEG=/usr/bin/ffmpeg cargo test --locked --all-targets
+cargo fmt --all --check
 cargo build --locked
-python tests/http_smoke.py
-python tests/tls_smoke.py
-python tests/client_smoke.py
-python tests/lan_cert_smoke.py
-python tests/setup_smoke.py
-python tests/tray_stop_smoke.py
-python tests/ratings_smoke.py
-python tests/milestone_smoke.py
-node --check web/app.js
+python tests/test_flagship_gate.py
+python tests/flagship_gate.py run linux --report evidence/linux/report.json
+python tests/flagship_gate.py run browser --report evidence/browser/report.json
 ```
 
-Linux smoke scripts need FFmpeg, FFprobe, OpenSSL and Python pexpect. The
-test-only encoder environment variable activates real FFmpeg fixture tests.
-Optional browser fixture needs Python Playwright and installed Chromium
-(`CHROMIUM_BIN` or Playwright's browser); run `python tests/browser_smoke.py` and `python tests/pwa_browser_smoke.py`.
-All fixtures are temporary, use no user media, and never change firewall
-settings.
+For upgrade tests, separately compile the pinned 0.7 source checkout
+and set HAMBONE_PREVIOUS_SOURCE/HAMBONE_PREVIOUS_BIN as in the workflow.
+On the disposable Windows runner set the release HMS_BIN and run the
+Windows group; never run the actual startup registry toggle against a
+personal Windows profile. Screenshots use HMS_VISUAL_DIR and
+HMS_WINDOWS_VISUAL_DIR. The workflow sets required group, incremental HLS,
+and duplicate feature flags.
+
+Actual user PC installation, iOS Safari Home Screen behavior, Wi-Fi/private
+VPN routing, AirPlay receivers, real GPU drivers and the user's live TMDB
+account are not simulated into a pass. Test the appropriate capabilities
+on the actual user's equipment after approval; document any failure and
+do not claim unsupported capabilities.

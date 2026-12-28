@@ -52,6 +52,26 @@ impl HlsManager {
             slots: Arc::new(Semaphore::new(MAX_JOBS)),
         }
     }
+    pub(crate) fn diagnostics(&self) -> ApiResult<(usize, usize, usize)> {
+        // Never hold the manager lock while acquiring an individual job lock.
+        let jobs: Vec<_> = self
+            .jobs
+            .lock()
+            .map_err(|_| ApiError::internal())?
+            .values()
+            .cloned()
+            .collect();
+        let (mut preparing, mut ready, mut failed) = (0usize, 0usize, 0usize);
+        for job in jobs {
+            let state = job.progress.lock().map_err(|_| ApiError::internal())?;
+            match &state.phase {
+                Phase::Ready(_) | Phase::Incremental(_, _, true) => ready += 1,
+                Phase::Failed(_) => failed += 1,
+                _ => preparing += 1,
+            }
+        }
+        Ok((preparing, ready, failed))
+    }
     fn lookup(&self, id: &str, user_id: i64) -> ApiResult<Arc<Job>> {
         // Job identifiers are random URL-safe IDs, not session credentials.
         if id.len() != 43

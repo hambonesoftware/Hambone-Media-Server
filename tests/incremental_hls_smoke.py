@@ -145,6 +145,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-incremental-") as td:
         path=start_job("high")
         first_view=wait_for(family,path,{"streaming","ready"})
         assert first_view["state"]=="streaming", "stream did not start incrementally"
+        diag=j(admin,"/api/admin/diagnostics")
+        assert diag["encoder_active"]>=1 and diag["hls_preparing"]>=1 and diag["ffmpeg_configured"]
+        request(family,"/api/admin/diagnostics",expected=403)
         master=request(family,path+"/master.m3u8").decode()
         assert "1280x720" in master and "high/index.m3u8" in master and "low/index.m3u8" not in master
         playlist=request(family,path+"/high/index.m3u8").decode()
@@ -162,6 +165,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-incremental-") as td:
         request(admin,path+"/master.m3u8",expected=404)
         request(session(),path+"/master.m3u8",expected=401)
         wait_for(family,path,{"ready"})
+        assert j(admin,"/api/admin/diagnostics")["hls_ready"]>=1
         total=time.monotonic()-began
         playlist=request(family,path+"/high/index.m3u8").decode()
         assert "#EXT-X-ENDLIST" in playlist

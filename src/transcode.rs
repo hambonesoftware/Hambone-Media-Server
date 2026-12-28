@@ -148,6 +148,14 @@ impl Transcoder {
         self.encoder = encoder;
         Ok(())
     }
+    pub(crate) fn diagnostics(&self) -> (usize, usize, bool, Encoder) {
+        (
+            MAX_CONCURRENT.saturating_sub(self.gate.available_permits()),
+            MAX_CONCURRENT,
+            self.executable.is_some(),
+            self.encoder,
+        )
+    }
     pub(crate) fn acquire_permit(&self) -> ApiResult<OwnedSemaphorePermit> {
         self.gate
             .clone()

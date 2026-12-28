@@ -28,6 +28,11 @@ pub struct GuiSettings {
     #[serde(default)]
     pub hosts: Vec<String>,
 }
+/// Private IPv4 addresses allowed by the native HTTPS setup. RFC6598 is useful
+/// with an already configured private overlay; never provision a VPN or bind publicly.
+pub fn supported_private_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_private() || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+}
 fn default_port() -> u16 {
     8096
 }

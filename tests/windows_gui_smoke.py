@@ -39,6 +39,8 @@ u.EnumChildWindows.argtypes=[W.HWND,ENUM,LPARAM];u.EnumChildWindows.restype=W.BO
 u.GetDlgCtrlID.argtypes=[W.HWND];u.GetDlgCtrlID.restype=C.c_int
 u.GetParent.argtypes=[W.HWND];u.GetParent.restype=W.HWND
 u.GetWindowRect.argtypes=[W.HWND,C.POINTER(W.RECT)];u.GetWindowRect.restype=W.BOOL
+u.GetClientRect.argtypes=[W.HWND,C.POINTER(W.RECT)];u.GetClientRect.restype=W.BOOL
+u.ClientToScreen.argtypes=[W.HWND,C.POINTER(W.POINT)];u.ClientToScreen.restype=W.BOOL
 
 # Hosted Windows service runners may have no interactive Explorer desktop.
 # This is reported as a skip, never counted as visual tray acceptance.
@@ -100,10 +102,12 @@ def file_dialog_path(hwnd,path):
 def native_capture(hwnd,name):
     if not os.environ.get("HMS_WINDOWS_VISUAL_DIR"):return
     from PIL import ImageGrab
-    rect=W.RECT();assert u.GetWindowRect(hwnd,C.byref(rect))
+    rect=W.RECT();assert u.GetClientRect(hwnd,C.byref(rect))
+    point=W.POINT(0,0);assert u.ClientToScreen(hwnd,C.byref(point))
+    # Client-area capture avoids unrelated desktop content at window borders.
     out=pathlib.Path(os.environ["HMS_WINDOWS_VISUAL_DIR"]);out.mkdir(parents=True,exist_ok=True)
-    shot=ImageGrab.grab(bbox=(rect.left,rect.top,rect.right,rect.bottom))
-    assert shot.width>=400 and shot.height>=300
+    shot=ImageGrab.grab(bbox=(point.x,point.y,point.x+rect.right,point.y+rect.bottom))
+    assert shot.width>=400 and shot.height>=240
     shot.save(out/(name+".png"))
 
 def click(dialog, ident):
@@ -236,21 +240,35 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         # Backup from the actual stopped tray, then change the active catalogue
         # through the actual server before restoring the prior snapshot.
         command(102);wait_for(stopped,"native Stop released listening port");time.sleep(1)
+        command(111)
+        movie_folder=modal("typed Movies library native folder picker")
+        assert u.PostMessageW(movie_folder,WM_CLOSE,0,0)
+        modal_closed()
         snapshot=root/"tray-backup.sqlite3"
-        command(108);file_dialog_path(modal("native backup save picker"),snapshot)
+        command(108)
+        backup_dlg=wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow"),"native backup dialog")
+        native_capture(backup_dlg,"native-backup")
+        click(backup_dlg,202);chooser=modal("native backup save picker")
+        assert u.PostMessageW(chooser,WM_CLOSE,0,0);modal_closed()
+        set_text(backup_dlg,201,str(snapshot));click(backup_dlg,203)
         wait_for(snapshot.is_file,"native backup file created")
         click(modal("backup completion"),1);modal_closed()
+        wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"backup window closed")
         command(101);wait_for(healthy,"tray restart")
         assert request("/api/admin/users","POST",{"username":"after_backup","password":secrets.token_urlsafe(24),"admin":False})[0]==201
         command(102);wait_for(stopped,"server stopped before restore");time.sleep(1)
-        command(109);file_dialog_path(modal("native restore open picker"),snapshot)
-        confirm=modal("restore confirmation")
-        # Wait until file dialog changed to the Yes/No confirmation.
+        command(109)
+        restore_dlg=wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow"),"native restore dialog")
+        native_capture(restore_dlg,"native-restore")
+        click(restore_dlg,202);chooser=modal("native restore open picker")
+        assert u.PostMessageW(chooser,WM_CLOSE,0,0);modal_closed()
+        set_text(restore_dlg,201,str(snapshot));click(restore_dlg,203)
         confirm=wait_for(lambda:(lambda h:h if h and u.GetDlgItem(h,6) else None)(window(proc.pid,"#32770")),"restore Yes/No confirmation")
         click(confirm,6)
         recovery=wait_for(lambda:next(iter(data.glob("recovery-before-restore-*/hambone.sqlite3")),None),"retained previous database")
         messagebox=wait_for(lambda:(lambda h:h if h and u.GetDlgItem(h,1) and not u.GetDlgItem(h,6) else None)(window(proc.pid,"#32770")),"restore completion message")
         click(messagebox,1);modal_closed()
+        wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"restore window closed")
         with sqlite3.connect(recovery) as c:
             assert c.execute("SELECT count(*) FROM users WHERE username='after_backup'").fetchone()==(1,)
         with sqlite3.connect(data/"hambone.sqlite3") as c:

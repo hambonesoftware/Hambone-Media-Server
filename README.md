@@ -1,170 +1,174 @@
-# Hambone Media Server — original Rust engine
+# Hambone Media Server
 
-**No Jellyfin, Plex or Emby runtime dependency.** Hambone owns local identity,
-library management, media authorization, database, direct streaming, and
-playback history in Rust. Optional FFmpeg and FFprobe executables do codec
-conversion and media inspection; they are not other media servers.
+**Your media. Your space.** A native Rust personal media server with its own
+catalog, local accounts, permissions, playback engine, Windows tray, and
+installable mobile web client. No Plex, Emby or Jellyfin runtime dependency
+and no cloud account required for your own library.
 
-## Run on Windows
+The flagship build is deliberately release-gated. A candidate is not a
+finished release just because it compiles. See [acceptance](docs/FLAGSHIP-ACCEPTANCE.md)
+and the feature registry for the current scope, verified evidence and
+remaining limitations. Use only the final tested Windows artifact, not
+an intermediate staging artifact.
 
-Download the successful [Windows package](https://github.com/hambonesoftware/Hambone-Media-Server/actions),
-extract the ZIP into a folder you own, and double-click **HMS.exe**. This
-single native program contains the Rust engine, Windows tray controller,
-local dashboard and mobile PWA. No separate engine EXE or PowerShell setup
-is required for normal use.
+## Get started on Windows
 
-First-run Settings opens a simple native form. Confirm or browse to your
-media folder and choose a local password. The default username is admin;
-CPU encoding, local port 8096 (with automatic collision fallback), and a
-15-minute scan schedule are preselected. Your standard Videos folder is
-suggested if present and paired trusted local FFmpeg/FFprobe installations
-are detected when possible. **Advanced settings** exposes all optional
-controls. **Save & start** launches the server and begins indexing. The tray icon stays near the Windows clock
-(check hidden icons). Right-click to open the dashboard, stop/start,
-configure Settings, add another library folder, back up the database, view mobile access details or exit. Settings and local
-database remain in `%LOCALAPPDATA%\HamboneMediaServer`; back up and exit old
-Hambone before upgrading. Existing accounts are preserved.
+1. Extract the final **HMS-flagship-windows-x64** archive into a permanent
+   folder you own. Double-click **HMS.exe**. It contains the native tray,
+   Rust server, desktop dashboard and private mobile client.
+2. In the first-run window, confirm or browse to your main media folder.
+   Create a local administrator password (12+ bytes). The username defaults
+   to **admin**; default local port, CPU encoder, and 15-minute automatic
+   scan are preselected. Standard Videos and trusted installed FFmpeg tools
+   are suggested when found. Choose **Save & start**.
+3. Right-click the Hambone icon near the Windows clock (including hidden
+   icons) and choose **Open Dashboard**. Your library begins indexing
+   automatically. Sign in with your local account.
 
-For an iPhone, stop the server and open Settings to explicitly enable
-private HTTPS. The mobile access dialog supplies the actual URL and public
-CA certificate instructions. No network, router, or trust-store changes are
-performed automatically. See [iPhone setup](docs/IPHONE-PWA-LAN.md).
+The default server is **local-only**. No automatic firewall, router,
+trust-store or external account changes are made. If the chosen loopback port
+is busy, HMS finds a free port without stopping the other service.
 
-Default mode is loopback-only. If an unrelated process occupies the local
-port, the tray can select another free port without stopping that process.
-The tray controls only its own child, using a unique readiness identifier
-and a Windows Job Object. Normal stop is graceful. Physical desktop and
-phone acceptance remain separate from automated tests.
+### All normal operations are graphical
 
-For developers, build with [official Rust](https://rustup.rs/) and Windows
-C++ tools: `cargo build --locked --release`. The user binary is
-`target\release\HMS.exe`. A developer-only CLI build remains available
-from source, but is not required or included in the normal Windows package.
+- **Settings…** while stopped: primary folder, optional FFmpeg/FFprobe paths,
+  encoder, private LAN/overlay HTTPS, port and scan interval.
+- **Add library folder…** while stopped: choose Mixed (default), Movies, TV,
+  Music, Photos or Home videos, browse to a non-overlapping folder and confirm.
+- **Start / Stop / Status**: the tray owns and controls only its own server
+  process and conversion children.
+- **Back up database… / Restore backup…** while stopped: choose an existing
+  private snapshot or a new destination. Restoration validates the selected
+  backup and media root, retains a pre-restore database, and invalidates
+  old sessions. It never changes media files.
+- Optional **Launch at sign-in…** asks before registering this HMS.exe in
+  the current Windows user's startup configuration. Disable it from the
+  same menu before moving/removing the portable executable.
 
-### Conversion and technical details
+Local settings and database reside in the standard local app-data directory.
+To upgrade from 0.7, back up the database using the tray, exit HMS, then
+replace only HMS.exe. Your settings, accounts and media are retained.
+Do not run two tray instances or move a working library without a separate
+migration.
 
-Install a trusted FFmpeg build with libx264 and AAC encoders if you need
-conversion. In HMS Settings select the installed FFmpeg and FFprobe paths.
-Direct media playback does not require these tools.
+## Your library
 
-Direct play sends the original file with authenticated byte ranges. The
-dashboard offers **Convert for browser (720p or 1080p)** (fragmented MP4), or
-**Adaptive stream (360p / 720p / 1080p)**, which prepares three aligned H.264 HLS VOD
-renditions. Playback starts when all three renditions finish and validate, not
-immediately. Native HLS or the bundled hls.js player selects quality;
-automatic network-driven switching still requires client testing.
-Prepared HLS uses the software encoder, permits seeks within the generated
-window, and expires after 15 minutes idle. Generation is capped at two jobs,
-2 hours of media and a 1-hour preparation deadline; 9 GiB per job is a
-polled soft quota. Cancel from the player when leaving a stream.
-Progressive fragmented MP4 supports a saved start offset but not continuous
-byte-range seeking. Both modes share a two-process encoder limit.
+- Cinematic featured artwork, responsive poster shelves, details,
+  Continue Watching, recently added, favorites and private collections.
+- Movie and series/episode navigation, artist/album music grouping,
+  photo albums, genres, sort/filter/search and possible-duplicate review.
+  Duplicate groups are candidate versions, not proof of identical bytes;
+  no media is ever removed by the server.
+- Queue play, previous/next, shuffle/repeat and photo slideshow controls.
+- Local user administration, passwords, per-device session revocation,
+  library grants and parental ratings. Restricted accounts see only
+  permitted, recognized content ratings; missing/unrecognized ratings
+  are hidden until an administrator assigns one.
+- Settings and diagnostics expose aggregate catalogue/session/encoder,
+  HLS and download activity, not viewing history or paths belonging to
+  another user.
 
-Optional GPU progressive conversion: select NVENC (NVIDIA), QSV (Intel), or AMF (AMD) in HMS Settings. The selected hardware
-encoder must pass a tiny actual encode on your PC before the server starts.
-If not, select `--encoder cpu`; no silent fallback. FFmpeg build and GPU
-driver are prerequisites. This uses a hardware H.264 encoder with software
-input decoding/scaling; it does not claim hardware decode or HDR tone mapping.
-Real GPU hardware performance remains unverified in development.
+## Metadata and posters
 
-### Multiple directories
+Existing JSON and NFO metadata, local posters/backdrops and manual
+administrator edits work without an external API. Local metadata is preferred.
+The optional TMDB integration uses the official developer API, not web scraping:
 
-Start once with the primary `--media-root`, then use the local CLI to add a
-separate, non-overlapping directory. Rescan using the dashboard.
+1. Visit [TMDB API settings](https://www.themoviedb.org/settings/api) and
+   obtain your own API Read Access Token under the applicable terms.
+2. On your **local** HMS dashboard, go to **Settings → Server administration →
+   Movie and TV artwork**. Paste the token only there; enable metadata.
+3. Choose **Find missing matches**. The server auto-matches confident unique
+   title/year results; ambiguous results require manual approval. Stop
+   a batch when desired. Strict single-episode filenames such as
+   `Series Name (2020) S01E02.mp4` support episode matching.
 
-```powershell
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" add-library --name "Music" --kind music --root "E:\Music"
-```
+Artwork is cached locally, and your media files are not uploaded. TMDB
+offers free personal/noncommercial API use subject to its [terms and FAQ](https://developer.themoviedb.org/docs/faq);
+third-party service availability and actual account authentication are separate
+from the simulated-provider test suite. This product uses the TMDB API but
+is not endorsed or certified by TMDB.
 
-Types: movies, tv, music, photos, home, mixed. The scanner only reads allowed
-media extensions. Add `--scan-interval-minutes 15` to enable optional
-background scanning (0–1440; 0 is off). The dashboard reports scan state. A failed/inaccessible root aborts the scan rather than
-marking the previous catalog missing. Stable IDs persist on repeat scans.
+## Playback
 
-Users can search by title/local metadata, filter by library, see favorites,
-recent additions and continue watching, create ordered personal collections,
-play media and view photos. Administrators can create local accounts,
-restrict non-admin accounts to selected libraries, revoke their sessions,
-edit metadata, and see diagnostic counts. Each user can review and revoke
-individual signed-in device sessions. Existing viewers have access to
-all libraries unless explicitly restricted; this is not rating-based filtering.
-Use the same-origin dashboard for all local operations.
+Direct play serves your original with authenticated HTTP byte ranges.
+Install/select a trusted FFmpeg and FFprobe pair for conversion and technical
+inspection; the native setup detects existing trusted tools and offers a
+link to obtain them. No codec executable is silently downloaded.
 
-For metadata, place optional `Movie.json` beside `Movie.mp4` with fields such
-as `{"title":"My Movie","year":2020,"genre":"Adventure","summary":"..." }`.
-Supported fields include title, year, genre, summary, rating, series, season,
-episode, artist, album. Admin edit overrides JSON, which overrides local NFO.
-Adjacent UTF-8 SRT/VTT captions and JPEG/PNG/WebP poster or cover artwork
-also work. See [local sidecars](docs/LOCAL-SIDECARS.md) for exact file naming.
-Supported embedded text subtitle tracks can also be extracted through the
-configured FFmpeg/FFprobe pair; UTF-8 captions can shift to a progressive
-start offset. Bitmap subtitles and automatic subtitle/artwork downloads are
-not configured. No online provider is required.
+- Browser playback supports saved progress, seek and available caption tracks.
+- **Fast stream** uses one chosen fixed 360p, 720p or 1080p profile and begins
+  as soon as validated segments become available. Changing quality or jumping
+  to another source position starts a new bounded job.
+- **Adaptive** prepares three aligned H.264/AAC HLS renditions; it can adapt
+  among prepared 360p, 720p and 1080p. It remains a safe fallback and must
+  finish preparation before playback. Fixed fast-stream playback is not
+  advertised as automatic adaptive switching.
+- Progressive 720p/1080p conversion and selectable audio are available when
+  FFmpeg is configured. Direct play preserves the original resolution; smaller
+  progressive sources are not needlessly upscaled. Native client/codec support
+  determines which files can play without conversion.
+- Source chapters are available from valid FFprobe chapter metadata; timings
+  are source-relative and bounded. Unsupported bitmap captions and detected
+  HDR transfer metadata are labeled honestly. HDR tone mapping and bitmap
+  subtitle rendering are not implemented.
 
-### Backup and recovery
+GPU progressive encoding options (NVENC/QSV/AMF) require the user's supported
+GPU, drivers and FFmpeg build. The native setup tests the selected encoder
+before starting. Actual hardware performance depends on that machine; no
+GPU, HDR or real-phone throughput guarantee is inferred from software tests.
 
-```powershell
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" backup --output "D:\PrivateBackups\hambone.sqlite3"
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneRestored" restore --source "D:\PrivateBackups\hambone.sqlite3"
-.\hambone-media-server.exe --data-dir "$env:LOCALAPPDATA\HamboneMediaServer" reset-password --username admin
-```
+## iPhone, iPad and private network access
 
-Backup uses a consistent SQLite snapshot and integrity check. Restore requires
-a new, nonexistent data directory and revokes all old sessions; it doesn't
-copy or change your media. Store backups privately (they contain account
-hashes and local media catalog). Password changes reset all account sessions.
+Stop the server, open native Settings, enable private HTTPS and choose
+the PC's exact private home-network IPv4 address (or a separately configured
+private VPN/overlay IPv4 address). An actual local interface and available
+port are required. HMS makes a private device-specific certificate and displays
+only the public CA fingerprint and client URL in **Mobile access / copy details**.
+Verify the fingerprint and explicitly trust only the public CA on your own
+phone; never transfer server-key.pem. Open that private HTTPS URL in Safari
+and choose **Add to Home Screen**.
 
-### Secure LAN access (optional)
+See [iPhone PWA setup](docs/IPHONE-PWA-LAN.md). The public [launcher/preview](https://hambonesoftware.github.io/Hambone-Media-Client/)
+contains fictional artwork and only opens the private server address. It
+does not accept credentials or proxy anyone's media.
 
-Local-only remains the default. Read [secure LAN configuration](docs/SECURE-LAN.md)
-for explicit private-address HTTPS, trusted client certificates, exact hosts,
-Secure cookies, and login limiting. No wildcard/public binding, router
-forwarding, or firewall changes performed automatically. Do not use a browser's
-certificate warning bypass or expose the server through a public proxy.
+Optional original file downloads are **off by default**. An administrator
+may enable explicit OS-level downloads for unrestricted local accounts.
+The saved file is managed by the device's Downloads/Files app; no hidden
+private browser cache or encrypted offline vault is implied. Received copies
+cannot be recalled by logout or revocation. Native Safari AirPlay appears
+only when the browser and receiver expose suitable capabilities; actual
+receiver and private VPN operation depend on your equipment and existing
+network setup. No VPN installation, public relay, casting server or
+automatic port forwarding is included. See [offline, AirPlay and private
+remote access](docs/OFFLINE-AND-CASTING.md).
 
-### Verification and limits
+## Verification and scope
 
-See [API v1](docs/API.md), [feature/acceptance roadmap](docs/PRODUCT-PLAN.md)
-and [test evidence](docs/TESTING.md). The project is still an independently
-built media engine, not complete Plex/Emby parity. Prepared 360p/720p/1080p HLS, optional GPU encoding, local captions and artwork,
-and per-device session revocation have been added. Instant adaptive segment
-generation, bitmap subtitles, HDR tone
-mapping, licensed external metadata/cast providers, synchronized playback/
-casting, native Windows service/installer and physical PC acceptance
-remain separate enhancements. TV/DVR is excluded. The separate iOS PWA and same-origin server hosting are included.
+The [flagship gate](docs/FLAGSHIP-ACCEPTANCE.md) requires actual named Rust
+tests, generated-media HTTP/TLS/FFmpeg tests, genuine native Windows GUI
+execution, desktop and 390px mobile Chromium tests with real media,
+screen captures, an actual previous-release database/config upgrade,
+and measured catalogue, browser and playback timing. It rejects skipped,
+failed, missing or stale evidence. The final strict-gated package contains
+an exact coverage report. Physical Windows/iPhone, real GPU, live TMDB and
+AirPlay/VPN receiver acceptance remain separately identified limitations.
 
-Media files, private databases, paths, passwords, tokens, certs and logs must
-never be committed to this public repository. Keep media roots trusted and
-read-only to the server OS account; avoid concurrent untrusted filesystem
-changes. The archived wrapper prototype is not part of the current Rust engine.
+No Live TV/DVR (excluded by design), native iOS IPA, paid streaming catalogues,
+DRM circumvention, proprietary receiver protocol, or remote public service.
+Only stream files you are entitled to use. Private databases, credentials,
+certificate keys and media must never be committed or uploaded.
 
-1080p conversion preserves smaller source dimensions and limits output to 30 fps; direct playback keeps the original source. The prepared HLS ladder uses padded 16:9 canvases (including upscaling), CPU H.264 at 360p/720p/1080p, 1080p Main level 4.0 at 4.5 Mbps target / 5 Mbps cap. All variants must finish before playback. Cache ceiling is 9 GiB/job (18 GiB across two jobs, soft monitored limit); progressive output is capped at 5 GiB/stream. GPU 1080p performance depends on the encoder and hardware.
+## Developer reference
 
-Selectable audio: `GET/HEAD /api/media/{id}/transcode?...&audio_stream=2` and `POST /api/media/{id}/hls` body `{"start_ms":0,"audio_stream":2}` accept an optional unsigned **absolute stream index** from the authenticated `/api/media/{id}/probe` response (`streams[].index` where `codec_type` is `audio`). Explicit choices need configured FFprobe; missing/non-audio indices return 400. Omitted selection preserves first audio track if present. HLS job responses identify the selection; jobs have unique isolated caches. The dashboard labels tracks from source title/language/codec/channels. Choose a track before conversion or adaptive preparation; switching a prepared HLS track requires stopping and preparing again. Direct play remains original and browser-dependent.
+Original Rust server and native Windows tray build:
+`cargo build --locked --release`. The user-visible binary is
+`target/release/HMS.exe` on Windows. FFmpeg/FFprobe are subordinate local
+codec/inspection tools, not another media server. The standalone developer
+CLI is available from source, but is not required for routine use.
 
-## 0.5 upgrade notes
-
-For restricted accounts, access now requires a permitted library **and** a recognized film/TV rating at or below the selected tier. Existing restricted accounts default to the G/TV-Y/TV-G tier; unrated or unrecognized items are hidden until an administrator assigns a rating. Unrestricted accounts and administrators are unchanged. See [parental controls and local metadata](docs/PARENTAL-RATINGS.md). Back up the database before upgrading and stop the tray/server before upgrading HMS.exe.
-
-## 0.6 mobile web client
-
-The single HMS.exe embeds the reviewed independent iPhone-first PWA. The public [Hambone Media Client launcher](https://hambonesoftware.github.io/Hambone-Media-Client/) links to the private server; it never handles local credentials or media. For installation from the private HTTPS origin, see [iPhone PWA setup](docs/IPHONE-PWA-LAN.md) and [mobile client packaging](docs/MOBILE-CLIENT.md). Enable private HTTPS in the native HMS Settings window after stopping the server.
-
-## 0.7 cinematic dashboard and metadata
-
-The desktop dashboard and installed mobile client feature cinematic backdrops, poster shelves,
-recent additions, continue watching, favorites, and detail pages. Existing media, accounts, and
-ratings are preserved. Local posters and `-fanart` or `-backdrop` images take precedence over cached
-online images.
-
-Optional TMDB matching: go to **Settings → Server administration → Movie and TV artwork** on your
-server, obtain a personal API Read Access Token at [TMDB API settings](https://www.themoviedb.org/settings/api),
-and paste it into the local form; do not share it. Enable the provider, then choose **Find missing
-matches**. Unique exact title/year matches are automatic; uncertain matches need approval. Strict
-TV filenames such as `Series Name (2020) S01E02.mp4` support series/episode metadata; ambiguous
-numbering is not guessed. Ratings for restricted accounts must still be set locally. Artwork and
-metadata are stored locally. No media files or paths are sent to the provider. TMDB's free API is
-for noncommercial use subject to its terms. The public launcher preview contains fictional artwork,
-not your personal library.
-
-Provider HTTP behavior is checked using synthetic responses; live TMDB requires your own token.
+See [API](docs/API.md), [local sidecars](docs/LOCAL-SIDECARS.md),
+[ratings](docs/PARENTAL-RATINGS.md), [Windows tray](docs/WINDOWS-TRAY.md),
+[private TLS](docs/SECURE-LAN.md), [incremental HLS](docs/INCREMENTAL-HLS.md),
+[chapters](docs/CHAPTERS-AND-PLAYBACK-METADATA.md), and [verification](docs/TESTING.md).

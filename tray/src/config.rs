@@ -63,12 +63,12 @@ impl Settings {
             if value.tls_cert.is_some() || value.tls_key.is_some() || !value.hosts.is_empty() {
                 return Err("Local-only GUI config must not include TLS settings.".into());
             }
-        } else if !matches!(value.bind,std::net::IpAddr::V4(ip) if ip.is_private())
+        } else if !matches!(value.bind,std::net::IpAddr::V4(ip) if hambone_media_server::gui_setup::supported_private_ipv4(ip))
             || value.tls_cert.is_none()
             || value.tls_key.is_none()
             || value.hosts != vec![value.bind.to_string()]
         {
-            return Err("Private LAN GUI settings require a private IPv4 address and exact matching TLS host.".into());
+            return Err("Private LAN or preconfigured VPN GUI settings require a private IPv4 address and exact matching TLS host.".into());
         }
         // PowerShell wizard writes empty strings when optional tool paths are skipped.
         if value
@@ -302,7 +302,16 @@ mod tests {
             settings.root_ca(),
             Some(dir.path().join("hambone-root.cer"))
         );
+        let overlay = Settings::parse(
+            make("100.64.2.3", vec!["100.64.2.3"], Some(&cert), Some(&key))
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(overlay.url(), "https://100.64.2.3:8443/");
         for bad in [
+            make("100.128.2.3", vec!["100.128.2.3"], Some(&cert), Some(&key)),
+            make("100.64.2.3", vec![], None, None),
             make("192.168.1.50", vec![], None, None),
             make("8.8.8.8", vec!["8.8.8.8"], Some(&cert), Some(&key)),
             make("192.168.1.50", vec!["*"], Some(&cert), Some(&key)),

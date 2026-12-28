@@ -152,6 +152,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-download-") as temp:
         print("PASS: default off, admin opt-in, same-origin, restricted account and missing/oversize denial, MIME/disposition/HEAD/range and actual decoded byte-identical original")
         slow = slow_get(large)
         try:
+            assert j(admin,"/api/admin/diagnostics")["downloads_active"]>=1
+            req(user,"/api/admin/diagnostics",expected=403)
             req(user,download,expected=429)
             # Disable during transfer; next requests deny and producer stops after permission poll.
             j(admin,policy,"PUT",{"enabled":False})

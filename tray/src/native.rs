@@ -53,6 +53,11 @@ const ID_LIBRARY: usize = 107;
 const ID_BACKUP: usize = 108;
 const ID_RESTORE: usize = 109;
 const ID_STARTUP: usize = 110;
+const ID_LIBRARY_MOVIES: usize = 111;
+const ID_LIBRARY_TV: usize = 112;
+const ID_LIBRARY_MUSIC: usize = 113;
+const ID_LIBRARY_PHOTOS: usize = 114;
+const ID_LIBRARY_HOME: usize = 115;
 const START_LIMIT: Duration = Duration::from_secs(25);
 const STOP_LIMIT: Duration = Duration::from_secs(15);
 
@@ -165,7 +170,7 @@ fn single_instance() -> Result<Handle, String> {
 }
 
 fn create_icon() -> (HICON, bool) {
-    // 32-bit opaque BGRA bitmap, teal H and amber play triangle on dark
+    // 32-bit opaque BGRA bitmap, soft-white H and amber play triangle on dark
     // background. An ordinary application icon is the safe fallback.
     let mut bgra = [0u8; 32 * 32 * 4];
     for y in 0usize..32 {
@@ -175,7 +180,7 @@ fn create_icon() -> (HICON, bool) {
                 || (x >= 8 && x <= 14 && y >= 14 && y <= 17);
             let is_play = (21..=28).contains(&x) && y.abs_diff(16) <= 28 - x;
             let (b, g, r) = if is_h {
-                (184, 225, 45)
+                (234, 229, 225)
             } else if is_play {
                 (70, 213, 252)
             } else {
@@ -749,8 +754,19 @@ impl Controller {
                     message(hwnd, &e, MB_OK | MB_ICONWARNING);
                 }
             }
-            ID_LIBRARY if stopped && self.settings.is_file() => {
-                if let Err(e) = crate::wizard::add_library(hwnd, &self.data) {
+            ID_LIBRARY | ID_LIBRARY_MOVIES | ID_LIBRARY_TV | ID_LIBRARY_MUSIC
+            | ID_LIBRARY_PHOTOS | ID_LIBRARY_HOME
+                if stopped && self.settings.is_file() =>
+            {
+                let kind = match command {
+                    ID_LIBRARY_MOVIES => "movies",
+                    ID_LIBRARY_TV => "tv",
+                    ID_LIBRARY_MUSIC => "music",
+                    ID_LIBRARY_PHOTOS => "photos",
+                    ID_LIBRARY_HOME => "home",
+                    _ => "mixed",
+                };
+                if let Err(e) = crate::wizard::add_library(hwnd, &self.data, kind) {
                     message(hwnd, &e, MB_OK | MB_ICONWARNING);
                 }
             }
@@ -811,12 +827,30 @@ impl Controller {
             "Mobile access / copy details",
             self.settings.is_file(),
         );
-        append(
-            menu,
-            ID_LIBRARY,
-            "Add library folder… (stopped)",
-            self.child.is_none() && self.settings.is_file() && !self.exit_requested,
-        );
+        let can_add = self.child.is_none() && self.settings.is_file() && !self.exit_requested;
+        let library_menu = unsafe { CreatePopupMenu() };
+        if library_menu.is_null() {
+            append(menu, ID_LIBRARY, "Add mixed library folder…", can_add);
+        } else {
+            for (id, label) in [
+                (ID_LIBRARY, "Mixed media (recommended)"),
+                (ID_LIBRARY_MOVIES, "Movies"),
+                (ID_LIBRARY_TV, "TV shows"),
+                (ID_LIBRARY_MUSIC, "Music"),
+                (ID_LIBRARY_PHOTOS, "Photos"),
+                (ID_LIBRARY_HOME, "Home videos"),
+            ] {
+                append(library_menu, id, label, can_add);
+            }
+            unsafe {
+                AppendMenuW(
+                    menu,
+                    MF_POPUP | if can_add { MF_ENABLED } else { MF_GRAYED },
+                    library_menu as usize,
+                    wide("Add library folder… (stopped)").as_ptr(),
+                );
+            }
+        }
         append(
             menu,
             ID_BACKUP,

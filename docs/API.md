@@ -93,3 +93,14 @@ Optional existing q/kind/library/view filters still apply. Invalid facets,
 keys or sort options return 400. Both the group index, visible group count,
 representative artwork ID and member retrieval reapply current library and
 parental rating authorization; a stale key cannot grant access. The optional duplicates facet only shows two or more currently visible candidate versions with matching title/year/type (episode number or artist/album where relevant); it does not claim identical bytes and never deletes files.
+
+### Aggregate administration diagnostics
+
+`GET /api/admin/diagnostics` is admin-only. Besides catalogue, account and
+active-session counts, it reports `encoder_active`, `encoder_limit`,
+`ffmpeg_configured`, `encoder`, `hls_preparing`, `hls_ready`, `hls_failed`,
+`downloads_active` and `downloads_limit`. These are momentary aggregate
+resource counts, not claims of physical GPU throughput or concurrent
+direct-play viewers. No source paths, remote addresses, job tokens or
+individual viewing details are exposed. An unopened Settings page should
+not continuously poll the server.

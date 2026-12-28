@@ -107,6 +107,11 @@
           "admin policy persists",
           "actual trusted TLS"
         ]
+      },
+      {
+        "id": "chapters",
+        "kind": "python",
+        "path": "tests/chapters_smoke.py"
       }
     ],
     "windows": [
@@ -162,6 +167,11 @@
         "id": "download_browser",
         "kind": "python",
         "path": "tests/flagship_download_browser.py"
+      },
+      {
+        "id": "player_recovery_browser",
+        "kind": "python",
+        "path": "tests/flagship_player_recovery_browser.py"
       },
       {
         "id": "visual_evidence",
@@ -410,9 +420,11 @@
         "desktop_browser",
         "mobile_browser",
         "family_browser",
-        "media_browser"
+        "media_browser",
+        "chapters",
+        "player_recovery_browser"
       ],
-      "remaining": "Test player state transitions, unsupported format, recovery, selection and any chapter integration."
+      "remaining": "Actual chapter backend and HDR/bitmap capability detection passed synthetic HTTP tests. New real corrupt-media/recovery+direct/prepared/fast chapter browser journey must pass."
     },
     {
       "id": "music_photos",
@@ -466,14 +478,13 @@
       "id": "performance",
       "domain": "Maintenance",
       "title": "Measured fixture scan, search pagination, responsive navigation and time-to-first-frame with documented thresholds",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "desktop_browser",
         "mobile_browser",
         "catalog_performance",
         "browser_performance"
-      ],
-      "remaining": "Measured 512-file catalog scan/filter/group; need actual desktop/mobile 128-title login-to-home/search/time-to-decoded-playing-frame and integrated fast-stream timing green."
+      ]
     },
     {
       "id": "installation_pwa",
