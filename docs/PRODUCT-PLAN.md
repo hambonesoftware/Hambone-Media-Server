@@ -39,7 +39,7 @@ subscription required for local media and accounts.
 
 ## Feature matrix
 
-Current 0.5 baseline: the Rust service now includes local account management,
+Current 0.6 baseline: the Rust service now includes local account management,
 per-library family grants, multiple roots, local JSON metadata and manual edits,
 search/favorites/resume/recent views, private ordered collections, photo
 display, FFprobe technical data, bounded fixed-profile H.264/AAC conversion,
@@ -49,7 +49,7 @@ The table below defines broader product acceptance, not a claim of parity.
 0.3 adds prepared 360p/720p/1080p HLS VOD and selectable 1080p progressive conversion, optional tested-at-startup hardware
 encoder profiles (physical GPU acceptance pending), local and embedded text subtitle tracks,
 local artwork, NFO fallback, periodic scan monitoring, and per-device session
-revocation. 0.4 adds the native Rust Windows tray companion and first-run setup. 0.5 adds selectable audio for conversion and prepared HLS, expanded NFO/manual metadata, and fail-closed parental content rating tiers for restricted accounts. Unrated items are hidden from restricted users until reviewed. TV/DVR and iOS PWA are explicitly excluded. Remaining
+revocation. 0.4 adds the native Rust Windows tray companion and first-run setup. 0.5 adds selectable audio for conversion and prepared HLS, expanded NFO/manual metadata, and fail-closed parental content rating tiers for restricted accounts. Unrated items are hidden from restricted users until reviewed. 0.6 adds the separately-versioned mobile PWA, public launcher, same-origin shell hosting and optional local TLS setup. TV/DVR remains excluded. Remaining
 enhancements include just-in-time HLS and further profiles, bitmap subtitle selection, HDR tone mapping, optional licensed
 external metadata/cast providers, full Windows service/installer lifecycle,
 casting/sync and real device acceptance.
@@ -71,7 +71,7 @@ casting/sync and real device acceptance.
 | Device/session | Multiple clients, active playback, remote controls, optional synchronized playback/casting | Multi-device test and explicit browser capabilities |
 | Admin | Library/user editing, activity, transcode jobs, resource health, diagnostics, backups and restore, notifications | Restore fixture DB, admin authorization and private log controls |
 | Remote | Optional VPN or domain/HTTPS setup, no default external exposure | Authenticated encrypted connection without cloud account |
-| PWA | Deferred at owner request | Not in current scope |
+| PWA | Independent installable same-origin client | Browser CI and physical iPhone acceptance |
 | Maintenance | Windows/Linux builds, automated unit/integration tests, dependency lock/audit, release artifacts | CI plus physical Windows+iPhone acceptance |
 
 Commercial licensed streaming catalogs, DRM circumvention and provider-paid content
@@ -86,7 +86,7 @@ rather than promised.
 2. Rust modularization, admin browser UI and library/user management;
    Windows release build and one-click local setup, real PC test.
 3. FFmpeg probing and playback policy engine/HLS; metadata, watch state, search.
-4. Separate iOS PWA repo (deferred explicitly); same-origin HTTPS and local auth; playback acceptance.
+4. Separate iOS PWA repo; same-origin HTTPS and local auth; playback acceptance.
 5. Family permissions, playlists/collections, audio/photos, offline,
    casting, monitoring, backup and optional encrypted remote access (TV/DVR excluded).
 6. Feature-by-feature parity validation. Only claim completed capabilities with

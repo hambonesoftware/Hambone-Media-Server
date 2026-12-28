@@ -1,0 +1,178 @@
+"use strict";
+const $=id=>document.getElementById(id);
+let user=null,offset=0,total=0,active=null,playing=false,saveTimer=null,transcoded=false,transcodeStart=0,capabilities=null;
+let queue=[],queuePosition=-1,hlsCapabilities=null,hlsJob=null,hlsPlayer=null,playEpoch=0,libraryEpoch=0,sessionEpoch=0,selection=[],view="";
+const limit=24;
+const status=msg=>{$("status").textContent=msg;};
+const playerStatus=msg=>{$("player-status").textContent=msg;};
+async function api(path, options={}){
+  if(!path.startsWith("/api/"))throw Error("Invalid local API request");
+  const response=await fetch(path,{...options,cache:"no-store",credentials:"same-origin",headers:{"Content-Type":"application/json",...options.headers}});
+  if(!response.ok){let message="Request failed ("+response.status+")";try{message=(await response.json()).error||message;}catch{}
+    if(response.status===401&&user&&path!=="/api/auth/logout")signedOut("Your session has expired. Sign in again.");
+    throw Error(message);
+  }
+  if(response.status===204||response.status===201)return null;
+  return response.json();
+}
+const run=fn=>async(...args)=>{try{await fn(...args);}catch(e){status(e.message);playerStatus(e.message);}};
+function button(text,fn){const b=document.createElement("button");b.type="button";b.textContent=text;b.onclick=run(fn);return b;}
+function textEl(tag,text,className){const el=document.createElement(tag);el.textContent=text??"";if(className)el.className=className;return el;}
+function signedOut(message=""){
+  sessionEpoch++;libraryEpoch++;playEpoch++;playing=false;user=null;active=null;queue=[];queuePosition=-1;selection=[];hlsJob=null;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}clearVideo($("video"));$("photo").removeAttribute("src");$("player-card").hidden=true;$("media").replaceChildren();$("collection-list").replaceChildren();$("selection").replaceChildren();$("library").replaceChildren(new Option("All libraries",""));$("identity").textContent="";$("search").value="";$("collection-name").value="";$("audio-stream").replaceChildren(new Option("Default",""));delete $("audio-stream").dataset.media;$("playing-title").textContent="";$("status").textContent="";$("player-status").textContent="";$("playback-mode").textContent="";$("dashboard").hidden=true;$("tabs").hidden=true;$("logout").hidden=true;$("login").hidden=false;$("login-status").textContent=message;$("password").value="";
+}
+async function showDashboard(profile){
+  const epoch=++sessionEpoch;user=profile;$("identity").textContent=profile.username;$("login").hidden=true;$("dashboard").hidden=false;$("tabs").hidden=false;$("logout").hidden=false;
+  const [caps,hcaps,libs]=await Promise.all([api("/api/transcode/capabilities").catch(()=>null),api("/api/hls/capabilities").catch(()=>null),api("/api/libraries")]);
+  if(epoch!==sessionEpoch||!user)return;
+  capabilities=caps;hlsCapabilities=hcaps;$("library").replaceChildren(new Option("All libraries",""));for(const lib of libs)$("library").append(new Option(lib.name,lib.id));await switchView("");
+}
+async function switchView(next){
+  view=next;offset=0;for(const b of document.querySelectorAll("[data-view]")){if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");}
+  $("heading").textContent={"":"Home",continue:"Continue watching",favorites:"Favorites",collections:"Collections"}[view]||"Home";
+  $("subheading").textContent={"":"Something good is waiting to be played.",continue:"Pick up where you left off.",favorites:"The ones worth coming back to.",collections:"Your own playlists and watchlists."}[view];
+  const coll=view==="collections";$("browse-tools").hidden=coll;$("media").hidden=coll;$("pages").hidden=coll;$("collections-panel").hidden=!coll;
+  if(coll){libraryEpoch++;status("");renderSelection();await loadCollections();}else await loadLibrary();
+}
+async function loadLibrary(){
+  const epoch=++libraryEpoch,params=new URLSearchParams({limit:String(limit),offset:String(offset),q:$("search").value,view,...($("library").value?{library:$("library").value}:{})});
+  status("Loading your library…");const data=await api("/api/media?"+params);if(epoch!==libraryEpoch||!user)return;total=data.total;$("media").replaceChildren();
+  for(const item of data.items){
+    const card=document.createElement("article");card.className="card";const kind=item.content_type.startsWith("video/")?"Video":item.content_type.startsWith("audio/")?"Music":"Photo";
+    const art=button(kind==="Music"?"♫":kind==="Photo"?"▧":"▷",()=>play(item));art.className="art";art.setAttribute("aria-label","Play "+item.title);
+    const img=document.createElement("img");img.loading="lazy";img.alt="";img.src="/api/media/"+item.id+"/artwork";img.onerror=()=>img.remove();art.append(img,textEl("span",kind,"badge"));
+    const body=document.createElement("div");body.className="body";body.append(textEl("h3",item.title),textEl("p",[item.metadata?.year,item.metadata?.artist,item.metadata?.series,item.metadata?.genre].filter(Boolean).join(" · ")||kind,"detail"));
+    const controls=document.createElement("div");controls.className="card-tools";const favorite=button(item.favorite?"♥":"♡",async()=>{await api("/api/media/"+item.id+"/favorite",{method:"PUT",body:JSON.stringify({favorite:!item.favorite})});await loadLibrary();});favorite.setAttribute("aria-label",item.favorite?"Remove favorite "+item.title:"Favorite "+item.title);if(item.favorite)favorite.classList.add("chosen");
+    const add=button(selection.some(x=>x.id===item.id)?"✓ Add":"+ Add",()=>{if(!selection.some(x=>x.id===item.id))selection.push(item);add.textContent="✓ Add";add.disabled=true;status(selection.length+" selected for a collection");});add.setAttribute("aria-label","Add "+item.title+" to collection");controls.append(favorite,add);body.append(controls);card.append(art,body);$("media").append(card);
+  }
+  status(total?total+" items":"No matching media. Check your library or ask the server administrator to scan it.");$("page").textContent=total?(offset+1)+"–"+Math.min(offset+limit,total)+" of "+total:"0 items";$("prev").disabled=offset===0;$("next").disabled=offset+limit>=total;
+}
+function renderSelection(){
+  $("selection").replaceChildren();for(const item of selection){const row=document.createElement("div");row.append(textEl("span",item.title||"Item "+item.id),button("Remove",()=>{selection=selection.filter(x=>x.id!==item.id);renderSelection();}));$("selection").append(row);}
+}
+async function loadCollections(){
+  const epoch=sessionEpoch;const rows=await api("/api/collections");if(epoch!==sessionEpoch||view!=="collections"||!user)return;
+  $("collection-list").replaceChildren();for(const c of rows){const row=document.createElement("div");row.className="collection";row.append(textEl("strong",c.name+" · "+c.media_ids.length+" items"),button("Play all",async()=>{const list=await Promise.all(c.media_ids.map(id=>api("/api/media/"+id).catch(()=>null)));if(epoch!==sessionEpoch)return;queue=list.filter(Boolean);queuePosition=0;if(queue.length)await play(queue[0],true);else status("No accessible titles.");}),button("Edit",async()=>{const list=await Promise.all(c.media_ids.map(id=>api("/api/media/"+id).catch(()=>null)));if(epoch!==sessionEpoch)return;selection=list.filter(Boolean);$("collection-name").value=c.name;renderSelection();}),button("Delete",async()=>{if(!confirm("Delete collection? Media files stay untouched."))return;await api("/api/collections/"+c.id,{method:"DELETE"});await loadCollections();}));$("collection-list").append(row);}
+}
+async function closePlayer(){const saved=saveProgress().catch(()=>{});playing=false;const cancelled=cancelHls(),epoch=playEpoch;clearVideo($("video"));active=null;$("photo").removeAttribute("src");$("player-card").hidden=true;await Promise.all([saved,cancelled]);if(epoch!==playEpoch)return;}
+async function saveProgress(){if(!active||!user||!playing||active.content_type.startsWith("image/"))return;const v=$("video");if(!Number.isFinite(v.currentTime)||!v.src)return;
+  const duration=Number.isFinite(v.duration)?Math.max(0,Math.round(v.duration*1000)+transcodeStart):null;
+  const pos=Math.max(0,Math.round(v.currentTime*1000)+transcodeStart);await api("/api/media/"+active.id+"/progress",{method:"PUT",body:JSON.stringify({position_ms:duration===null?pos:Math.min(pos,duration),duration_ms:duration,completed:v.ended&&!transcoded})});}
+async function loadSubtitles(item,video,offset=0,epoch=playEpoch){
+  const [local,embedded]=await Promise.all([api("/api/media/"+item.id+"/subtitles").catch(()=>[]),api("/api/media/"+item.id+"/embedded-subtitles").catch(()=>[])]);
+  const tracks=[...local,...embedded];
+  if(epoch!==playEpoch||active!==item)return;
+  video.querySelectorAll("track").forEach(t=>t.remove());
+  for(const track of tracks){if(!track.url?.startsWith("/api/media/"+item.id+"/subtitles/")&&!track.url?.startsWith("/api/media/"+item.id+"/embedded-subtitles/"))continue;
+    const t=document.createElement("track");t.kind="subtitles";t.label=track.label;t.srclang=track.language||"und";t.src=track.url+(offset?"?start_ms="+offset:"");video.append(t);
+  }
+}
+function clearVideo(video){video.onloadedmetadata=null;video.pause();video.removeAttribute("src");video.querySelectorAll("track").forEach(t=>t.remove());video.load();if(saveTimer)clearInterval(saveTimer);saveTimer=null;}
+async function cancelHls(){
+  playEpoch++;
+  if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}
+  const job=hlsJob;hlsJob=null;$("cancel-hls").hidden=true;$("quality-label").hidden=true;
+  if(job)await api("/api/hls/"+job,{method:"DELETE"}).catch(()=>{});
+}
+function currentAudioStream(){const value=$("audio-stream").value;return value===""?null:Number(value);}
+async function loadAudioChoices(item,epoch){
+  const selector=$("audio-stream"),label=$("audio-stream-label");
+  const previous=selector.dataset.media===String(item.id)?selector.value:"";
+  selector.dataset.media=String(item.id);selector.replaceChildren(new Option("Default (first track)",""));label.hidden=true;
+  const info=await api("/api/media/"+item.id+"/probe").catch(()=>null);
+  if(epoch!==playEpoch||active!==item)return;
+  const tracks=(info?.streams||[]).filter(s=>s.codec_type==="audio"&&Number.isInteger(s.index)&&s.index>=0);
+  tracks.forEach((s,i)=>selector.append(new Option([s.tags?.title||"Track "+(i+1),s.tags?.language,s.codec_name,s.channels?s.channels+"ch":null].filter(Boolean).join(" · "),String(s.index))));
+  if(tracks.some(t=>String(t.index)===previous))selector.value=previous;
+  label.hidden=tracks.length<2;
+}
+async function prepareHls(){
+  const item=active,video=$("video");if(!item||!item.content_type.startsWith("video/"))return;
+  const mse=window.Hls?.isSupported(),native=video.canPlayType("application/vnd.apple.mpegurl");
+  if(!mse&&!native)throw Error("This browser cannot play adaptive HLS.");
+  playerStatus("");
+  const audioStream=currentAudioStream();
+  const saved=saveProgress().catch(()=>{});playing=false;
+  const cancelled=cancelHls(),epoch=playEpoch;clearVideo(video);transcoded=true;transcodeStart=0;
+  await Promise.all([saved,cancelled]);if(epoch!==playEpoch||active!==item)return;
+  $("prepare-hls").hidden=true;$("transcode").hidden=true;$("transcode-1080").hidden=true;$("cancel-hls").hidden=false;
+  $("playback-mode").textContent="Preparing three quality renditions. Playback starts after all validate.";
+  try {
+    const job=await api("/api/media/"+item.id+"/hls",{method:"POST",body:JSON.stringify({start_ms:0,audio_stream:audioStream})});
+    if(epoch!==playEpoch||active!==item){await api("/api/hls/"+job.job_id,{method:"DELETE"}).catch(()=>{});return;}
+    hlsJob=job.job_id;
+    let data=job;
+    while(epoch===playEpoch&&hlsJob===job.job_id&&data.state!=="ready"){
+      if(data.state==="failed")throw Error(data.error||"HLS generation failed");
+      $("playback-mode").textContent=data.state==="encoding_fullhd"?"Preparing 1080p rendition…":data.state==="encoding_high"?"Preparing 720p rendition…":"Preparing 360p rendition…";
+      await new Promise(r=>setTimeout(r,1500));
+      if(epoch!==playEpoch)return;
+      data=await api("/api/hls/"+job.job_id);
+    }
+    if(epoch!==playEpoch||active!==item)return;
+    const url="/api/hls/"+job.job_id+"/master.m3u8";if(data.master_url!==url)throw Error("Invalid adaptive playlist response.");
+    const progress=await api("/api/media/"+item.id+"/progress");
+    if(epoch!==playEpoch||active!==item)return;
+    await loadSubtitles(item,video,0,epoch);if(epoch!==playEpoch||active!==item)return;
+    video.onloadedmetadata=()=>{if(epoch===playEpoch&&active===item){if(progress.position_ms&&!progress.completed&&Number.isFinite(video.duration))video.currentTime=Math.min(progress.position_ms/1000,video.duration);playing=true;}};
+    if(!native&&mse){
+      hlsPlayer=new Hls({enableWorker:false,capLevelToPlayerSize:true});
+      hlsPlayer.on(Hls.Events.MANIFEST_PARSED,()=>{if(epoch!==playEpoch)return;const q=$("quality");q.replaceChildren(new Option("Auto","-1"));hlsPlayer.levels.forEach((level,i)=>q.append(new Option(level.height+"p",String(i))));$("quality-label").hidden=false;});
+      hlsPlayer.on(Hls.Events.ERROR,(_,info)=>{if(info.fatal&&epoch===playEpoch)playerStatus("Adaptive playback failed: "+info.type);});
+      hlsPlayer.loadSource(url);hlsPlayer.attachMedia(video);
+    }else{video.src=url;}
+    $("playback-mode").textContent=native?"Adaptive HLS · Safari chooses quality automatically":"Adaptive HLS · 360p / 720p / 1080p prepared";
+    if(saveTimer)clearInterval(saveTimer);saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
+  }catch(e){if(epoch===playEpoch){const cancelled=cancelHls(),failureEpoch=playEpoch;await cancelled;if(failureEpoch!==playEpoch||active!==item)return;$("prepare-hls").hidden=false;$("transcode").hidden=!capabilities?.configured;$("transcode-1080").hidden=!capabilities?.configured||!capabilities?.heights?.includes(1080);$("playback-mode").textContent="Adaptive preparation stopped";throw e;}}
+}
+async function play(item,fromQueue=false,convert=false,height=720){
+  playerStatus("");
+  const audioStream=convert&&$("audio-stream").dataset.media===String(item.id)?currentAudioStream():null;
+  const saved=saveProgress().catch(()=>{});playing=false;
+  const cancelled=cancelHls(),epoch=playEpoch,v=$("video");
+  clearVideo(v);active=item;transcoded=convert;transcodeStart=0;
+  await Promise.all([saved,cancelled]);if(epoch!==playEpoch||active!==item)return;
+  if(!fromQueue){queue=[];queuePosition=-1;}
+  const progress=await api("/api/media/"+item.id+"/progress");if(epoch!==playEpoch||active!==item)return;
+  $("playing-title").textContent=item.title;$("player-card").hidden=false;
+  const image=item.content_type.startsWith("image/");$("photo").hidden=!image;v.hidden=image;$("next-track").hidden=queuePosition<0||queuePosition>=queue.length-1;
+  $("direct").hidden=image; $("transcode").hidden=image||!capabilities?.configured;
+  $("transcode-1080").hidden=!item.content_type.startsWith("video/")||!capabilities?.configured||!capabilities?.heights?.includes(1080);
+  $("prepare-hls").hidden=!item.content_type.startsWith("video/")||!hlsCapabilities?.configured;
+  if(image){$("audio-stream-label").hidden=true;$("photo").src="/api/media/"+item.id+"/stream";$("playback-mode").textContent="Original photo";return;}
+  if(!convert)void loadAudioChoices(item,epoch);
+  $("photo").removeAttribute("src");if(convert&&progress.position_ms&&!progress.completed)transcodeStart=progress.position_ms;
+  $("playback-mode").textContent=convert?"Converted H.264/AAC (up to "+height+"p · "+(capabilities?.video_codec||"CPU")+") · seeking limited; start at saved position":"Direct playback · original file";
+  await loadSubtitles(item,v,transcodeStart,epoch);if(epoch!==playEpoch||active!==item)return;
+  v.onloadedmetadata=()=>{if(epoch===playEpoch&&active===item){if(!convert&&progress.position_ms&&!progress.completed&&Number.isFinite(v.duration))v.currentTime=Math.min(progress.position_ms/1000,v.duration);playing=true;}};
+  v.src="/api/media/"+item.id+(convert?"/transcode?start_ms="+transcodeStart+"&height="+height+(audioStream===null?"":"&audio_stream="+audioStream):"/stream");
+  saveTimer=setInterval(()=>saveProgress().catch(()=>{}),10000);
+}
+async function nextTrack(){if(queuePosition>=0&&queuePosition+1<queue.length){queuePosition++;await play(queue[queuePosition],true);}}
+$("video").addEventListener("pause",()=>saveProgress().catch(()=>{}));
+$("video").addEventListener("ended",()=>{const epoch=playEpoch;saveProgress().then(()=>{if(epoch===playEpoch)return nextTrack();}).catch(()=>{});});
+$("video").addEventListener("error",()=>{if(active&&$("video").getAttribute("src")&&!active.content_type.startsWith("image/"))playerStatus(transcoded?"Conversion could not play. Check the configured FFmpeg build and server.":capabilities?.configured?"Direct playback failed. Try Convert for browser.":"Direct playback failed. Configure FFmpeg for conversion.");});
+$("transcode").onclick=run(()=>active&&play(active,queuePosition>=0,true));
+$("transcode-1080").onclick=run(()=>active&&play(active,queuePosition>=0,true,1080));
+$("prepare-hls").onclick=run(prepareHls);
+$("cancel-hls").onclick=run(()=>active&&play(active,queuePosition>=0));
+$("quality").onchange=()=>{if(hlsPlayer)hlsPlayer.currentLevel=Number($("quality").value);};
+$("next-track").onclick=run(nextTrack);
+
+$("direct").onclick=run(()=>active&&play(active,queuePosition>=0));
+$("close-player").onclick=run(closePlayer);
+$("logout").onclick=run(async()=>{await closePlayer();try{await api("/api/auth/logout",{method:"POST"});signedOut("Signed out.");}catch(e){signedOut("Local screen cleared. Server could not confirm session revocation; reconnect and sign out again.");}});
+$("login-form").onsubmit=async event=>{event.preventDefault();const password=$("password").value;$("password").value="";$("login-status").textContent="Connecting…";try{const result=await api("/api/auth/login",{method:"POST",body:JSON.stringify({username:$("username").value,password})});await showDashboard(result.user);}catch(e){signedOut(e.message);}};
+for(const b of document.querySelectorAll("[data-view]"))b.onclick=run(()=>switchView(b.dataset.view));
+$("search-form").onsubmit=run(async e=>{e.preventDefault();offset=0;await loadLibrary();});
+$("library").onchange=run(async()=>{offset=0;await loadLibrary();});
+$("prev").onclick=run(async()=>{offset=Math.max(0,offset-limit);await loadLibrary();});
+$("next").onclick=run(async()=>{if(offset+limit<total){offset+=limit;await loadLibrary();}});
+$("clear-selection").onclick=()=>{selection=[];renderSelection();};
+$("collection-form").onsubmit=run(async e=>{e.preventDefault();if(!selection.length)throw Error("Select at least one item.");await api("/api/collections",{method:"POST",body:JSON.stringify({name:$("collection-name").value,media_ids:selection.map(x=>x.id)})});selection=[];$("collection-name").value="";renderSelection();await loadCollections();status("Collection saved.");});
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="hidden")saveProgress().catch(()=>{});});
+window.addEventListener("offline",()=>{if(user){signedOut("Server connection lost. Reconnect to sign in.");}else $("login-status").textContent="Offline. Reconnect to your home server."});
+window.addEventListener("online",()=>{if(!user)$("login-status").textContent="Connection available. Sign in when ready.";});
+(async()=>{try{const profile=await api("/api/auth/me");await showDashboard(profile);}catch(e){signedOut(navigator.onLine?"Sign in with your local account.":"Offline. Reconnect to your home server.");}})();
+if("serviceWorker" in navigator&&window.isSecureContext)navigator.serviceWorker.register("/client/sw.js",{scope:"/client/"}).catch(()=>{});
+

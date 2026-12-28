@@ -1,6 +1,8 @@
 mod catalog;
+mod client_assets;
 mod embedded;
 mod hls;
+mod lan_cert;
 mod management;
 mod nfo;
 mod ops;
@@ -68,6 +70,13 @@ enum Command {
     },
     /// Interactive first-run setup for the native Windows tray launcher.
     Setup,
+    /// Generate a short-lived private HTTPS certificate chain for one local IPv4 address.
+    LanCert {
+        #[arg(long)]
+        ip: std::net::Ipv4Addr,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Check whether at least one local administrator exists.
     CheckAdmin,
     /// Reset a local account password and revoke all its sessions (local operator only).
@@ -117,6 +126,9 @@ enum Command {
         /// Optional periodic scan interval (minutes); 0 disables automatic scans.
         #[arg(long, default_value_t = 0)]
         scan_interval_minutes: u64,
+        /// Trusted packaged mobile client directory (default: client beside executable).
+        #[arg(long)]
+        client_dir: Option<PathBuf>,
     },
 }
 
@@ -130,6 +142,7 @@ struct AppState {
     transcoder: transcode::Transcoder,
     probe: probe::Probe,
     hls: hls::HlsManager,
+    client: client_assets::ClientAssets,
 }
 
 #[derive(Debug)]
@@ -712,6 +725,7 @@ fn router(state: AppState) -> Router {
 }
 fn router_with_security(state: AppState, policy: security::Security) -> Router {
     Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css)).route("/hls.js",get(hls_player_js))
+        .route("/client",get(client_assets::redirect)).route("/client/",get(client_assets::index)).route("/client/{file}",get(client_assets::asset))
          .route("/api/health",get(||async{
             let mut info=serde_json::json!({"name":"Hambone Media Server","version":env!("CARGO_PKG_VERSION"),"api":1});
             // Local tray ownership nonce: distinguishes the exact child from an
@@ -765,6 +779,7 @@ fn state(conn: Connection, root: PathBuf) -> anyhow::Result<AppState> {
         transcoder: transcode::Transcoder::disabled(),
         probe: probe::Probe::disabled(),
         hls: hls::HlsManager::new(),
+        client: client_assets::ClientAssets::default(),
     })
 }
 #[tokio::main]
@@ -774,6 +789,9 @@ async fn main() -> anyhow::Result<()> {
         ops::restore_new(source, &cli.data_dir)?;
         println!("Restored database into new data directory. All previous sessions were revoked.");
         return Ok(());
+    }
+    if let Command::LanCert { ip, output } = &cli.command {
+        return lan_cert::generate(*ip, output);
     }
     let mut conn = open_database(&cli.data_dir)?;
     match cli.command {
@@ -789,7 +807,7 @@ async fn main() -> anyhow::Result<()> {
             println!("Local user created.");
             Ok(())
         }
-        Command::Restore { .. } => unreachable!(),
+        Command::Restore { .. } | Command::LanCert { .. } => unreachable!(),
         Command::Setup => setup::run(&mut conn, &cli.data_dir),
         Command::CheckAdmin => {
             let admins: i64 =
@@ -831,6 +849,7 @@ async fn main() -> anyhow::Result<()> {
             encoder,
             ffprobe,
             scan_interval_minutes,
+            client_dir,
         } => {
             let policy = security::Security::new(bind, port, tls_cert.is_some(), hosts)?;
             let root = media_root
@@ -847,6 +866,10 @@ async fn main() -> anyhow::Result<()> {
                 )
             }
             let mut server = state(conn, root)?;
+            server.client = client_assets::ClientAssets::configured(client_dir)?;
+            if server.client.enabled() {
+                println!("Mobile PWA available at /client/ on this server.");
+            }
             if let Some(path) = ffmpeg {
                 server.transcoder = transcode::Transcoder::configured(path)?;
             }

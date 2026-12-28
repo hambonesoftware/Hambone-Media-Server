@@ -47,6 +47,10 @@ owner's PC or media:
 
 The new milestone checks explicit audio stream selection with generated diagnostic tones, independently decoded progressive and HLS output, local metadata and rating filters, and denial of cached HLS and other media endpoints after tightening a restricted account’s rating. Run the full suite before treating a new package as validated.
 
+## 0.6 PWA regression checks
+
+The independently pinned client snapshot is loaded from the allowlisted client directory. New tests check correct static types, service worker scope, generated private CA/leaf certificate validation and trusted HTTPS without modifying trust stores. Mobile viewport browser tests cover local login, direct and adaptive playback, selected audio, favorites/search, offline shell-only behavior, and cache exclusion for protected data; physical Safari and Windows LAN operation still require acceptance on the actual devices.
+
 ## Repeat locally
 
 ```sh
@@ -55,6 +59,8 @@ HAMBONE_TEST_FFMPEG=/usr/bin/ffmpeg cargo test --locked --all-targets
 cargo build --locked
 python tests/http_smoke.py
 python tests/tls_smoke.py
+python tests/client_smoke.py
+python tests/lan_cert_smoke.py
 python tests/setup_smoke.py
 python tests/tray_stop_smoke.py
 python tests/ratings_smoke.py
@@ -65,6 +71,6 @@ node --check web/app.js
 Linux smoke scripts need FFmpeg, FFprobe, OpenSSL and Python pexpect. The
 test-only encoder environment variable activates real FFmpeg fixture tests.
 Optional browser fixture needs Python Playwright and installed Chromium
-(`CHROMIUM_BIN` or Playwright's browser); run `python tests/browser_smoke.py`.
+(`CHROMIUM_BIN` or Playwright's browser); run `python tests/browser_smoke.py` and `python tests/pwa_browser_smoke.py`.
 All fixtures are temporary, use no user media, and never change firewall
 settings.

@@ -152,3 +152,7 @@ Selectable audio: `GET/HEAD /api/media/{id}/transcode?...&audio_stream=2` and `P
 ## 0.5 upgrade notes
 
 For restricted accounts, access now requires a permitted library **and** a recognized film/TV rating at or below the selected tier. Existing restricted accounts default to the G/TV-Y/TV-G tier; unrated or unrecognized items are hidden until an administrator assigns a rating. Unrestricted accounts and administrators are unchanged. See [parental controls and local metadata](docs/PARENTAL-RATINGS.md). Back up the database before upgrading and stop the tray/server before replacing both executables.
+
+## 0.6 mobile web client
+
+The Windows package includes an independently authored iPhone-first PWA under `client/`. The public [Hambone Media Client launcher](https://hambonesoftware.github.io/Hambone-Media-Client/) links to the private server; it never handles local credentials or media. For installation from the private HTTPS origin, see [iPhone PWA setup](docs/IPHONE-PWA-LAN.md) and [mobile client packaging](docs/MOBILE-CLIENT.md). Use the optional private-LAN launcher only after exiting the normal tray.

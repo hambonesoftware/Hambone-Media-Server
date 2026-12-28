@@ -29,6 +29,8 @@ jobs:
           cargo test --locked real_ffmpeg_playback_when_explicitly_configured
           python3 tests/http_smoke.py
           python3 tests/tls_smoke.py
+          python3 tests/client_smoke.py
+          python3 tests/lan_cert_smoke.py
           python3 tests/setup_smoke.py
           python3 tests/tray_stop_smoke.py
           python3 tests/ratings_smoke.py
@@ -38,7 +40,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist
-          Copy-Item target/release/hambone-media-server.exe,target/release/hambone-media-tray.exe,windows/Start-Hambone.ps1,windows/Start-Hambone.cmd,README.md -Destination dist
+          Copy-Item target/release/hambone-media-server.exe,target/release/hambone-media-tray.exe,windows/Start-Hambone.ps1,windows/Start-Hambone.cmd,windows/Start-Hambone-LAN.ps1,windows/Start-Hambone-LAN.cmd,README.md -Destination dist
+          if (Test-Path -LiteralPath client/index.html) { Copy-Item -Recurse -LiteralPath client -Destination dist/client }
           New-Item -ItemType Directory -Path dist/docs
           Copy-Item docs/*.md -Destination dist/docs
           New-Item -ItemType Directory -Path dist/licenses
@@ -61,4 +64,6 @@ jobs:
           sudo apt-get install -y ffmpeg
           python3 -m pip install pexpect playwright
           python3 -m playwright install --with-deps chromium
-      - run: python3 tests/browser_smoke.py
+      - run: |
+          python3 tests/browser_smoke.py
+          python3 tests/pwa_browser_smoke.py
