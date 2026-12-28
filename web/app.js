@@ -4,7 +4,7 @@ let user=null, offset=0,total=0,active=null,playing=false,saveTimer=null,transco
 let libraries=[],collectionIds=[],queue=[],queuePosition=-1;
 let hlsCapabilities=null,hlsJob=null,hlsPlayer=null,playEpoch=0;
 const limit=24;
-let browseAll=false, libraryEpoch=0, homeShelfActive=false, providerAvailable=false;
+let browseAll=false, libraryEpoch=0, homeShelfActive=false, providerAvailable=false, providerStopRequested=false;
 const status=msg=>{$("status").textContent=msg;};
 async function api(path, options={}){
   const response=await fetch(path,{...options,credentials:"same-origin",headers:{"Content-Type":"application/json",...options.headers}});
@@ -15,7 +15,7 @@ async function api(path, options={}){
 const run=fn=>async(...args)=>{try{await fn(...args);}catch(e){status(e.message);}};
 function makeButton(text,fn){const b=document.createElement("button");b.textContent=text;b.type="button";b.onclick=run(fn);return b;}
 function stopPlayer(){playEpoch++;playing=false;if(hlsPlayer){hlsPlayer.destroy();hlsPlayer=null;}hlsJob=null;active=null;transcoded=false;transcodeStart=0;clearVideo($("video"));$("photo").removeAttribute("src");$("photo").hidden=true;$("player-card").hidden=true;}
-function loggedOut(){libraryEpoch++;providerAvailable=false;$("provider-panel").hidden=true;$("tmdb-credit").hidden=true;if($("media-detail").open)$("media-detail").close();$("media").replaceChildren();$("spotlight").replaceChildren();user=null;libraries=[];collectionIds=[];queue=[];queuePosition=-1;capabilities=null;hlsCapabilities=null;stopPlayer();$("dashboard").hidden=true;$("login").hidden=false;}
+function loggedOut(){libraryEpoch++;providerStopRequested=true;providerAvailable=false;$("provider-panel").hidden=true;$("tmdb-credit").hidden=true;if($("media-detail").open)$("media-detail").close();$("media").replaceChildren();$("spotlight").replaceChildren();user=null;libraries=[];collectionIds=[];queue=[];queuePosition=-1;capabilities=null;hlsCapabilities=null;stopPlayer();$("dashboard").hidden=true;$("login").hidden=false;}
 async function showDashboard(profile){user=profile;$("identity").textContent=profile.username+(profile.admin?" · Administrator":" · Viewer");$("scan").hidden=!profile.admin;$("admin-panel").hidden=!profile.admin;$("login").hidden=true;$("dashboard").hidden=false;offset=0;browseAll=false;$("search").value="";$("view").value="";setSettings(false);$("admin-shortcuts").hidden=!profile.admin;
   capabilities=await api("/api/transcode/capabilities").catch(()=>null);
   hlsCapabilities=await api("/api/hls/capabilities").catch(()=>null);
@@ -89,7 +89,26 @@ function renderCandidates(item,holder,result){holder.replaceChildren();if(!resul
 async function findArtwork(item,body){let holder=body.querySelector(".metadata-candidates");if(!holder){holder=el("section","metadata-candidates");body.append(holder);}holder.textContent="Searching metadata…";const result=await api("/api/admin/media/"+item.id+"/metadata/search",{method:"POST"});renderCandidates(item,holder,result);}
 $("provider-form").onsubmit=run(async e=>{e.preventDefault();await providerWrite(true);});
 $("provider-disable").onclick=run(async()=>{if(confirm("Disable online metadata searches?"))await providerWrite(false);});
-$("provider-auto").onclick=run(async()=>{const result=await api("/api/admin/metadata/auto",{method:"POST",body:JSON.stringify({limit:5})});const holder=$("provider-results");holder.replaceChildren();const rows=Array.isArray(result)?result:result.results||result.items||[];for(const row of rows){const entry=el("div","account");entry.append(el("p","fine",String(row.title||row.media_id)+": "+String(row.status||"finished")));if(row.candidates?.length){const c=el("div","metadata-candidates");entry.append(c);renderCandidates({id:row.media_id},c,row);}holder.append(entry);}if(!rows.length)holder.textContent="Metadata search finished.";await loadLibrary();});
+$("provider-auto").onclick=run(async()=>{
+  if(!confirm("Search missing movie and TV metadata in bounded batches? Only title and available year are sent to TMDB."))return;
+  providerStopRequested=false;const auto=$("provider-auto"),stop=$("provider-stop"),holder=$("provider-results"),progress=$("provider-progress");
+  auto.disabled=true;stop.hidden=false;stop.disabled=false;holder.replaceChildren();let processed=0,attempted=0;
+  try {
+    let result;
+    do {
+      result=await api("/api/admin/metadata/auto",{method:"POST",body:JSON.stringify({limit:5})});
+      const rows=Array.isArray(result)?result:result.results||result.items||[];
+      processed+=Number(result.processed_count??rows.length);attempted+=Number(result.attempted_count??rows.length);
+      for(const row of rows){const entry=el("div","account");entry.append(el("p","fine",String(row.title||row.media_id)+": "+String(row.status||"finished")));if(row.candidates?.length){const c=el("div","metadata-candidates");entry.append(c);renderCandidates({id:row.media_id},c,row);}holder.append(entry);}
+      progress.textContent=processed+" checked · "+attempted+" lookup attempts"+(Number.isInteger(result.remaining)?" · "+result.remaining+" remaining":"");
+      if(result.provider_error){progress.textContent+=" · "+String(result.provider_error);break;}
+    }while(user?.admin&&!providerStopRequested&&result.has_more&&Number(result.processed_count)>0);
+    progress.textContent+=" · "+(providerStopRequested?"Stopped":"Finished");
+    if(!holder.childElementCount)holder.textContent="No matches requiring review.";
+    if(user?.admin)await loadLibrary();
+  }finally{auto.disabled=false;stop.hidden=true;}
+});
+$("provider-stop").onclick=()=>{providerStopRequested=true;$("provider-stop").disabled=true;$("provider-progress").textContent="Stopping after the current batch…";};
 $("detail-close").onclick=()=>$("media-detail").close();
 $("settings-link").onclick=()=>setSettings($("settings-panel").hidden);
 $("settings-close").onclick=()=>setSettings(false);
