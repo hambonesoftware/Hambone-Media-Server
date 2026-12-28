@@ -11,6 +11,7 @@ mod probe;
 mod security;
 mod setup;
 mod sidecars;
+mod tmdb;
 mod transcode;
 use anyhow::{anyhow, bail, Context};
 use argon2::{
@@ -143,6 +144,7 @@ struct AppState {
     transcoder: transcode::Transcoder,
     probe: probe::Probe,
     hls: hls::HlsManager,
+    tmdb: tmdb::Provider,
     client: client_assets::ClientAssets,
 }
 
@@ -292,6 +294,8 @@ fn open_database(path: &Path) -> anyhow::Result<Connection> {
         CREATE TABLE IF NOT EXISTS progress(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE, position_ms INTEGER NOT NULL CHECK(position_ms>=0), duration_ms INTEGER, completed INTEGER NOT NULL CHECK(completed IN(0,1)), PRIMARY KEY(user_id,media_id));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
     catalog::migrate(&conn)?;
+    catalog::register_kind(&conn)?;
+    tmdb::migrate(&conn)?;
     management::migrate_sessions(&conn)?;
     Ok(conn)
 }
@@ -516,7 +520,14 @@ fn collect_media(root: &Path) -> ApiResult<Vec<ScanEntry>> {
                 .to_ascii_lowercase();
             if stem.ends_with("-poster")
                 || stem.ends_with(".poster")
-                || matches!(stem.as_str(), "poster" | "cover" | "folder")
+                || stem.ends_with("-fanart")
+                || stem.ends_with(".fanart")
+                || stem.ends_with("-backdrop")
+                || stem.ends_with(".backdrop")
+                || matches!(
+                    stem.as_str(),
+                    "poster" | "cover" | "folder" | "fanart" | "backdrop"
+                )
             {
                 continue;
             }
@@ -747,6 +758,12 @@ fn router_with_security(state: AppState, policy: security::Security) -> Router {
         .route("/api/media/{id}/embedded-subtitles/{index}",get(embedded::extract))
         .route("/api/media/{id}/subtitles/{track_id}",get(sidecars::subtitle))
         .route("/api/media/{id}/artwork",get(sidecars::artwork))
+        .route("/api/media/{id}/backdrop",get(sidecars::backdrop))
+        .route("/tmdb-logo.png",get(tmdb::logo))
+        .route("/api/admin/metadata/provider",get(tmdb::provider_status).put(tmdb::provider_config))
+        .route("/api/admin/media/{id}/metadata/search",post(tmdb::search_item))
+        .route("/api/admin/media/{id}/metadata/match",post(tmdb::match_item))
+        .route("/api/admin/metadata/auto",post(tmdb::auto_match))
         .route("/api/hls/capabilities",get(hls::capabilities))
         .route("/api/media/{id}/hls",post(hls::start))
         .route("/api/hls/{id}",get(hls::status).delete(hls::cancel))
@@ -780,6 +797,7 @@ fn state(conn: Connection, root: PathBuf) -> anyhow::Result<AppState> {
         transcoder: transcode::Transcoder::disabled(),
         probe: probe::Probe::disabled(),
         hls: hls::HlsManager::new(),
+        tmdb: tmdb::Provider::disabled(),
         client: client_assets::ClientAssets::default(),
     })
 }
@@ -878,6 +896,7 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
                 )
             }
             let mut server = state(conn, root)?;
+            server.tmdb = tmdb::Provider::load(&cli.data_dir)?;
             server.client = client_assets::ClientAssets::configured(client_dir)?;
             if server.client.enabled() {
                 println!("Mobile PWA available at /client/ on this server.");

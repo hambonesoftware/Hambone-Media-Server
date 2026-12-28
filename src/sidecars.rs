@@ -456,7 +456,7 @@ fn to_webvtt_offset(input: &[u8], format: SubtitleFormat, offset: u64) -> Option
 /// a movie stored in its own folder, conventional folder/cover/poster images
 /// are accepted. Other paths, SVG, external artwork URLs, and image playlists
 /// are deliberately not supported.
-fn artwork_candidates(media: &Path) -> Vec<PathBuf> {
+fn artwork_candidates(media: &Path, backdrop: bool) -> Vec<PathBuf> {
     let Some(parent) = media.parent() else {
         return vec![];
     };
@@ -464,14 +464,26 @@ fn artwork_candidates(media: &Path) -> Vec<PathBuf> {
         return vec![];
     };
     let mut candidates = Vec::new();
-    for base in [
-        format!("{stem}-poster"),
-        format!("{stem}.poster"),
-        stem.to_string(),
-        "poster".into(),
-        "cover".into(),
-        "folder".into(),
-    ] {
+    let bases = if backdrop {
+        vec![
+            format!("{stem}-fanart"),
+            format!("{stem}-backdrop"),
+            format!("{stem}.fanart"),
+            format!("{stem}.backdrop"),
+            "fanart".into(),
+            "backdrop".into(),
+        ]
+    } else {
+        vec![
+            format!("{stem}-poster"),
+            format!("{stem}.poster"),
+            stem.to_string(),
+            "poster".into(),
+            "cover".into(),
+            "folder".into(),
+        ]
+    };
+    for base in bases {
         for ext in ["jpg", "jpeg", "png", "webp"] {
             let candidate = parent.join(format!("{base}.{ext}"));
             if candidate != media && !candidates.contains(&candidate) {
@@ -556,7 +568,7 @@ fn webp_dimensions(b: &[u8]) -> Option<(u32, u32)> {
         _ => None,
     }
 }
-fn artwork_mime(path: &Path, bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn artwork_mime(path: &Path, bytes: &[u8]) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let (mime, w, h) = match ext.as_str() {
         "jpg" | "jpeg" => {
@@ -597,11 +609,26 @@ pub async fn artwork(
     AxPath(id): AxPath<i64>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    art_response(state, id, headers, false).await
+}
+pub async fn backdrop(
+    State(state): State<AppState>,
+    AxPath(id): AxPath<i64>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    art_response(state, id, headers, true).await
+}
+async fn art_response(
+    state: AppState,
+    id: i64,
+    headers: HeaderMap,
+    backdrop: bool,
+) -> ApiResult<Response> {
     let user = authenticated(&state, &headers).await?;
     let media = authorized_media_path(&state, user.id, id).await?;
     let _permit = sidecar_permit()?;
     let parent = parent_of(&media)?;
-    for candidate in artwork_candidates(&media) {
+    for candidate in artwork_candidates(&media, backdrop) {
         let Some(file) = adjacent_file(&candidate, parent).await else {
             continue;
         };
@@ -613,7 +640,7 @@ pub async fn artwork(
         };
         return Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response());
     }
-    Err(missing())
+    crate::tmdb::cached_image(&state, user.id, id, backdrop).await
 }
 
 #[cfg(test)]

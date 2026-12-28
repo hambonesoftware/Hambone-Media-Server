@@ -2,6 +2,7 @@
 TLS chain and trust are separately tested by lan_cert_smoke.py/client_smoke.py.
 """
 import os
+import json
 import pathlib
 import secrets
 import shutil
@@ -20,6 +21,11 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
     # Known native browser-compatible fixture; all content is generated.
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24","-t","6","-c:v","libvpx","-pix_fmt","yuv420p",str(media/"Fixture.webm")],check=True)
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24","-f","lavfi","-i","sine=frequency=430:sample_rate=48000","-f","lavfi","-i","sine=frequency=970:sample_rate=48000","-map","0:v:0","-map","1:a:0","-map","2:a:0","-c:v","libvpx","-c:a","libvorbis","-metadata:s:a:1","title=Alternate audio","-t","4",str(media/"Dual Audio.webm")],check=True)
+    # Real adjacent poster fixture, not proprietary art.
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=400x600:rate=1","-frames:v","1","-threads","1",str(media/"Fixture-poster.png")],check=True)
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=1","-frames:v","1","-threads","1",str(media/"Fixture-fanart.png")],check=True)
+    (media/"Fixture.json").write_text(json.dumps({"title":"Fixture","year":2020,"summary":"Synthetic cinematic fixture"}))
+    shutil.copyfile(media/"Fixture.webm",media/"Example Show (2020) S01E01.webm")
     password=secrets.token_urlsafe(20)
     child=pexpect.spawn(str(binary),["--data-dir",str(data),"create-user","--username","admin","--admin"],encoding="utf-8",timeout=30)
     child.expect("Local password");child.sendline(password);child.expect("Confirm password");child.sendline(password);child.expect("Local user created");child.expect(pexpect.EOF);child.close();assert child.exitstatus==0
@@ -41,12 +47,25 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             a=ctx.request.post(base+"/api/auth/login",data={"username":"admin","password":password},headers={"Origin":base})
             assert a.status==200
             assert ctx.request.post(base+"/api/admin/scan",headers={"Origin":base}).status==200
+            movie_result=ctx.request.get(base+"/api/media?kind=movie&limit=1").json()
+            assert movie_result["total"]==2 and len(movie_result["items"])==1
+            assert movie_result["items"][0]["kind"]=="movie"
+            show_result=ctx.request.get(base+"/api/media?kind=show&limit=1").json()
+            assert show_result["total"]==1 and show_result["items"][0]["kind"]=="show"
+            assert ctx.request.get(base+"/api/media?kind=photo").json()["total"]==0
+            fixture=ctx.request.get(base+"/api/media?q=Fixture").json()["items"][0]
+            back=ctx.request.get(base+f"/api/media/{fixture['id']}/backdrop")
+            assert back.status==200 and back.body()==(media/"Fixture-fanart.png").read_bytes()
             assert ctx.request.post(base+"/api/auth/logout",headers={"Origin":base}).status==204
             page=ctx.new_page();page.goto(base+"/client/")
             errors=[];page.on("pageerror",lambda error:errors.append(str(error)))
             page.locator("#username").fill("admin");page.locator("#password").fill(password)
             page.get_by_role("button",name="Sign in",exact=True).click()
-            card=page.locator("article.card").filter(has=page.get_by_role("heading",name="Fixture",exact=True))
+            page.locator("#hero").wait_for()
+            page.get_by_role("heading",name="Recently added",exact=True).wait_for()
+            assert page.locator("#hero-title").inner_text() in ("Dual Audio","Fixture")
+            page.get_by_role("button",name="Library",exact=True).click()
+            card=page.locator("#media article.card").filter(has=page.get_by_role("heading",name="Fixture",exact=True))
             card.wait_for()
             def until(predicate,label,seconds=30):
                 deadline=time.monotonic()+seconds
@@ -57,21 +76,25 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             until(lambda:page.evaluate("()=>!!navigator.serviceWorker.controller"),"service worker did not control")
             assert page.evaluate("()=>window.isSecureContext")
             assert page.evaluate("()=>document.documentElement.scrollWidth<=window.innerWidth+1")
-            page.locator("#search").fill("Fixture");page.get_by_role("button",name="Search",exact=True).click()
-            until(lambda:page.locator("article.card").count()==1,"search did not filter")
-            card.get_by_role("button",name="Play Fixture").click()
+            page.locator("#search").fill("Fixture");page.locator("#search").press("Enter")
+            until(lambda:page.locator("#media article.card").count()==1,"search did not filter")
+            until(lambda:card.locator(".poster img").evaluate("i=>i.complete&&i.naturalWidth===400"),"poster not loaded")
+            ratio=card.locator(".poster").evaluate("e=>e.getBoundingClientRect().width/e.getBoundingClientRect().height")
+            assert abs(ratio-2/3)<.025,ratio
+            card.get_by_role("button",name="Details Fixture").click();page.locator("#detail").wait_for();page.locator("#detail-play").click()
             video=page.locator("#video")
             until(lambda:video.evaluate("v=>v.readyState")>=1,"native metadata")
             video.evaluate("v=>v.play()");until(lambda:video.evaluate("v=>v.currentTime")>.4,"native playback")
             video.evaluate("v=>{v.currentTime=2}");until(lambda:video.evaluate("v=>v.currentTime")>=2,"seek")
             video.evaluate("v=>v.pause()")
             page.get_by_role("button",name="Close",exact=True).click()
-            card.get_by_role("button",name="Favorite Fixture").click()
-            page.get_by_role("button",name="Remove favorite Fixture").wait_for()
+            card.get_by_role("button",name="Details Fixture").click();page.locator("#detail-favorite").click()
+            until(lambda:"Favorited" in page.locator("#detail-favorite").inner_text(),"favorite not set")
+            page.locator("#close-detail").click()
             page.get_by_role("button",name="Favorites").click();card.wait_for()
-            page.get_by_role("button",name="Browse").click()
-            page.locator("#search").fill("");page.get_by_role("button",name="Search",exact=True).click()
-            dual=page.locator("article.card").filter(has=page.get_by_role("heading",name="Dual Audio",exact=True));dual.get_by_role("button",name="Play Dual Audio").click()
+            page.get_by_role("button",name="Library",exact=True).click()
+            page.locator("#search").fill("");page.locator("#search").press("Enter")
+            dual=page.locator("#media article.card").filter(has=page.get_by_role("heading",name="Dual Audio",exact=True));dual.get_by_role("button",name="Details Dual Audio").click();page.locator("#detail-play").click()
             page.locator("#audio-stream-label").wait_for();page.locator("#audio-stream").select_option("2")
             with page.expect_response(lambda r:r.url.endswith("/hls") and r.request.method=="POST") as res:
                 page.locator("#prepare-hls").click()
@@ -90,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             assert page.locator("article.card").count()==0
             assert not errors,errors
             browser.close()
-        print("PASS: 390px client, actual local login/search/direct/seek/favorite/HLS alternate audio, shell-only cache, offline private-data denial/logout")
+        print("PASS: cinematic 390px home shelves, real poster ratio/load, details, local login/search/direct/seek/favorite/HLS alternate audio, shell-only cache, offline private-data denial/logout")
     finally:
         server.terminate()
         try:server.wait(timeout=10)

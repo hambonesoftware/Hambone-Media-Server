@@ -318,6 +318,7 @@ pub struct Browse {
     q: Option<String>,
     library: Option<i64>,
     view: Option<String>,
+    kind: Option<String>,
 }
 #[derive(Serialize)]
 pub struct Item {
@@ -327,6 +328,10 @@ pub struct Item {
     content_type: String,
     library_id: i64,
     metadata: Metadata,
+    metadata_source: String,
+    tmdb_id: Option<i64>,
+    tmdb_kind: Option<String>,
+    kind: String,
     favorite: bool,
 }
 #[derive(Serialize)]
@@ -336,6 +341,45 @@ pub struct BrowseResult {
     offset: i64,
     total: i64,
 }
+// Classify before pagination, using the same MIME recognition as playback.
+pub fn register_kind(c: &Connection) -> anyhow::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    c.create_scalar_function(
+        "hambone_kind",
+        4,
+        FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+        |ctx| {
+            let path: String = ctx.get(0)?;
+            let library: String = ctx.get(1)?;
+            let metadata: String = ctx.get(2)?;
+            let matched: String = ctx.get(3)?;
+            let mime = media_mime(Path::new(&path)).unwrap_or("");
+            let meta: Metadata = serde_json::from_str(&metadata).unwrap_or_default();
+            Ok(if mime.starts_with("audio/") {
+                "music"
+            } else if mime.starts_with("image/") {
+                "photo"
+            } else if mime.starts_with("video/") {
+                if library == "tv"
+                    || matched == "tv"
+                    || meta.series.as_ref().is_some_and(|s| !s.is_empty())
+                    || Path::new(&path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(crate::tmdb::is_episode_title)
+                {
+                    "show"
+                } else {
+                    "movie"
+                }
+            } else {
+                "other"
+            })
+        },
+    )?;
+    Ok(())
+}
+const KIND: &str = "hambone_kind(COALESCE(m.file_path,m.rel_path),l.kind,COALESCE(md.value,t.value,'{}'),COALESCE(t.kind,''))";
 pub async fn browse(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -346,23 +390,25 @@ pub async fn browse(
     let offset = p.offset.unwrap_or(0);
     let q = p.q.unwrap_or_default();
     let view = p.view.unwrap_or_default();
+    let kind = p.kind.unwrap_or_default();
     if !(1..=200).contains(&limit)
         || offset < 0
         || q.len() > 256
         || !matches!(view.as_str(), "" | "favorites" | "continue" | "recent")
+        || !matches!(kind.as_str(), "" | "movie" | "show" | "music" | "photo")
     {
         return Err(ApiError::bad("Invalid browse options"));
     }
     Ok(Json(db(&state,move|c|{
-        let condition=format!("m.present=1 AND {ACCESS} AND (?2 IS NULL OR m.library_id=?2) AND (?3='' OR instr(lower(m.title),lower(?3))>0 OR instr(lower(COALESCE(md.value,'')),lower(?3))>0) AND (?4!='favorites' OR f.media_id IS NOT NULL) AND (?4!='continue' OR (p.position_ms>0 AND p.completed=0))");
-        let from="FROM media m LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN favorites f ON f.media_id=m.id AND f.user_id=?1 LEFT JOIN progress p ON p.media_id=m.id AND p.user_id=?1";
-        let total=c.query_row(&format!("SELECT count(*) {from} WHERE {condition}"),params![u.id,p.library,q,view],|r|r.get(0))?;
+        let condition=format!("m.present=1 AND {ACCESS} AND (?2 IS NULL OR m.library_id=?2) AND (?3='' OR instr(lower(m.title),lower(?3))>0 OR instr(lower(COALESCE(md.value,t.value,'')),lower(?3))>0) AND (?4!='favorites' OR f.media_id IS NOT NULL) AND (?4!='continue' OR (p.position_ms>0 AND p.completed=0)) AND (?5='' OR {KIND}=?5)");
+        let from="FROM media m JOIN libraries l ON l.id=m.library_id LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN tmdb_matches t ON t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size LEFT JOIN favorites f ON f.media_id=m.id AND f.user_id=?1 LEFT JOIN progress p ON p.media_id=m.id AND p.user_id=?1";
+        let total=c.query_row(&format!("SELECT count(*) {from} WHERE {condition}"),params![u.id,p.library,q,view,kind],|r|r.get(0))?;
         let order=if view=="recent"{"m.added_at DESC,m.id DESC"}else{"m.title COLLATE NOCASE,m.id"};
-        let mut s=c.prepare(&format!("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),m.library_id,COALESCE(md.value,'{{}}'),f.media_id IS NOT NULL {from} WHERE {condition} ORDER BY {order} LIMIT ?5 OFFSET ?6"))?;
-        let items=s.query_map(params![u.id,p.library,q,view,limit,offset],|r|{
+        let mut s=c.prepare(&format!("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),m.library_id,COALESCE(md.value,t.value,'{{}}'),f.media_id IS NOT NULL,CASE WHEN md.manual=1 THEN 'manual' WHEN md.media_id IS NOT NULL THEN 'local' WHEN t.media_id IS NOT NULL THEN 'tmdb' ELSE 'filename' END,t.tmdb_id,t.kind,{KIND} {from} WHERE {condition} ORDER BY {order} LIMIT ?6 OFFSET ?7"))?;
+        let items=s.query_map(params![u.id,p.library,q,view,kind,limit,offset],|r|{
             let path:String=r.get(3)?;let meta:Metadata=serde_json::from_str(&r.get::<_,String>(5)?).unwrap_or_default();
             let title=meta.title.clone().unwrap_or(r.get(1)?);
-            Ok(Item{id:r.get(0)?,title,size:r.get(2)?,content_type:media_mime(Path::new(&path)).unwrap_or("application/octet-stream").into(),library_id:r.get(4)?,metadata:meta,favorite:r.get(6)?})
+            Ok(Item{id:r.get(0)?,title,size:r.get(2)?,content_type:media_mime(Path::new(&path)).unwrap_or("application/octet-stream").into(),library_id:r.get(4)?,metadata:meta,favorite:r.get(6)?,metadata_source:r.get(7)?,tmdb_id:r.get(8)?,tmdb_kind:r.get(9)?,kind:r.get(10)?})
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(BrowseResult{items,limit,offset,total})
     }).await?))
@@ -439,9 +485,9 @@ pub async fn item(
 ) -> ApiResult<Json<Item>> {
     let u = authenticated(&state, &headers).await?;
     Ok(Json(db(&state,move|c|{
-        c.query_row(&format!("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),m.library_id,COALESCE(md.value,'{{}}'),f.media_id IS NOT NULL FROM media m LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN favorites f ON f.media_id=m.id AND f.user_id=?1 WHERE m.id=?2 AND m.present=1 AND {ACCESS}"),params![u.id,id],|r|{
+        c.query_row(&format!("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),m.library_id,COALESCE(md.value,t.value,'{{}}'),f.media_id IS NOT NULL,CASE WHEN md.manual=1 THEN 'manual' WHEN md.media_id IS NOT NULL THEN 'local' WHEN t.media_id IS NOT NULL THEN 'tmdb' ELSE 'filename' END,t.tmdb_id,t.kind,{KIND} FROM media m JOIN libraries l ON l.id=m.library_id LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN tmdb_matches t ON t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size LEFT JOIN favorites f ON f.media_id=m.id AND f.user_id=?1 WHERE m.id=?2 AND m.present=1 AND {ACCESS}"),params![u.id,id],|r|{
             let path:String=r.get(3)?;let meta:Metadata=serde_json::from_str(&r.get::<_,String>(5)?).unwrap_or_default();let title=meta.title.clone().unwrap_or(r.get(1)?);
-            Ok(Item{id:r.get(0)?,title,size:r.get(2)?,content_type:media_mime(Path::new(&path)).unwrap_or("application/octet-stream").into(),library_id:r.get(4)?,metadata:meta,favorite:r.get(6)?})
+            Ok(Item{id:r.get(0)?,title,size:r.get(2)?,content_type:media_mime(Path::new(&path)).unwrap_or("application/octet-stream").into(),library_id:r.get(4)?,metadata:meta,favorite:r.get(6)?,metadata_source:r.get(7)?,tmdb_id:r.get(8)?,tmdb_kind:r.get(9)?,kind:r.get(10)?})
         }).optional()?.ok_or_else(ApiError::not_found)
     }).await?))
 }

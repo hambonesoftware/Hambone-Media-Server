@@ -149,3 +149,22 @@ For restricted accounts, access now requires a permitted library **and** a recog
 ## 0.6 mobile web client
 
 The single HMS.exe embeds the reviewed independent iPhone-first PWA. The public [Hambone Media Client launcher](https://hambonesoftware.github.io/Hambone-Media-Client/) links to the private server; it never handles local credentials or media. For installation from the private HTTPS origin, see [iPhone PWA setup](docs/IPHONE-PWA-LAN.md) and [mobile client packaging](docs/MOBILE-CLIENT.md). Enable private HTTPS in the native HMS Settings window after stopping the server.
+
+## 0.7 cinematic dashboard and metadata
+
+The desktop dashboard and installed mobile client feature cinematic backdrops, poster shelves,
+recent additions, continue watching, favorites, and detail pages. Existing media, accounts, and
+ratings are preserved. Local posters and `-fanart` or `-backdrop` images take precedence over cached
+online images.
+
+Optional TMDB matching: go to **Settings → Server administration → Movie and TV artwork** on your
+server, obtain a personal API Read Access Token at [TMDB API settings](https://www.themoviedb.org/settings/api),
+and paste it into the local form; do not share it. Enable the provider, then choose **Find missing
+matches**. Unique exact title/year matches are automatic; uncertain matches need approval. Strict
+TV filenames such as `Series Name (2020) S01E02.mp4` support series/episode metadata; ambiguous
+numbering is not guessed. Ratings for restricted accounts must still be set locally. Artwork and
+metadata are stored locally. No media files or paths are sent to the provider. TMDB's free API is
+for noncommercial use subject to its terms. The public launcher preview contains fictional artwork,
+not your personal library.
+
+Provider HTTP behavior is checked using synthetic responses; live TMDB requires your own token.
