@@ -99,7 +99,10 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             expect(desktop.locator("#media article")).to_have_count(3)
             # Real decoded PNGs, photo queue, slideshow and explicit pause.
             desktop.locator('[data-facet="photo_album"]').click()
-            desktop.get_by_role("button",name="Open Synthetic gallery",exact=True).click();desktop.locator("#group-play").click()
+            album_card=desktop.get_by_role("button",name="Open Synthetic gallery",exact=True)
+            album_art=album_card.locator("img");album_art.evaluate("i=>i.decode()")
+            assert album_art.evaluate("i=>i.naturalWidth===640&&i.naturalHeight===360"),"authorized group photo thumbnail"
+            album_card.click();desktop.locator("#group-play").click()
             expect(desktop.locator("#playing-title")).to_have_text("Photo 1")
             photo=desktop.locator("#photo");expect(photo).to_be_visible();photo.evaluate("i=>i.decode()")
             assert photo.evaluate("i=>i.naturalWidth===640&&i.naturalHeight===360")
@@ -134,7 +137,10 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             mobile.locator("#next-track").tap();expect(mobile.locator("#playing-title")).to_have_text("Beta")
             mobile.locator("#close-player").tap()
             mobile.locator("#facet-filter").select_option("photo_album")
-            mobile.get_by_role("button",name="Open Synthetic gallery",exact=True).tap();mobile.locator("#group-play").tap()
+            mobile_album=mobile.get_by_role("button",name="Open Synthetic gallery",exact=True)
+            mobile_art=mobile_album.locator("img");mobile_art.evaluate("i=>i.decode()")
+            assert mobile_art.evaluate("i=>i.naturalWidth===640&&i.naturalHeight===360"),"PWA photo album thumbnail"
+            mobile_album.tap();mobile.locator("#group-play").tap()
             expect(mobile.locator("#playing-title")).to_have_text("Photo 1");mobile.locator("#photo").evaluate("i=>i.decode()")
             assert mobile.locator("#photo").evaluate("i=>i.naturalWidth===640")
             mobile.locator("#slideshow").tap();expect(mobile.locator("#playing-title")).to_have_text("Photo 2",timeout=8000)
@@ -148,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
                 capture(mobile,"pwa-duplicates-390")
             assert not errors,errors
             browser.close()
-        print("PASS: actual grouped album/artist browsing, decoded WAV playback, queue ordering/previous/next/shuffle/repeat, decoded photo album/paused slideshow, touch PWA audio/photo and 44px target")
+        print("PASS: actual grouped album/artist browsing, decoded WAV playback, queue ordering/previous/next/shuffle/repeat, decoded authorized photo thumbnail / photo album / paused slideshow, touch PWA audio/photo and 44px target")
     finally:
         server.terminate()
         try:server.wait(timeout=10)
