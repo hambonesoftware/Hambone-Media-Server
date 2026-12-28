@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.get_by_text("Invalid credentials or session").wait_for()
             page.locator("#password").fill(password)
             page.get_by_role("button", name="Sign in").click()
-            page.get_by_text("Your library").wait_for()
+            page.get_by_role("heading",name="Your library",exact=True).wait_for()
             page.locator("#settings-link").click()
             page.get_by_role("button", name="Scan library").click()
             page.get_by_role("button", name="Scan library").wait_for()
