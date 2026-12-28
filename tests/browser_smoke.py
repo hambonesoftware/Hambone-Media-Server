@@ -314,7 +314,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.get_by_role("heading", name="Welcome back.").wait_for()
             assert page.request.get(url+"/api/media").status == 401
             assert not errors,errors
-            for id in ["detail-body","technical-info","collection-list","accounts","sessions","media","spotlight"]:
+            for id in ["detail-body","technical-info","collection-list","accounts","sessions","media","spotlight","group-title","metadata-heading","browse-caption"]:
                 assert page.locator("#"+id).inner_text()=="",id
             browser.close()
         print("PASS: actual loopback HTTP server, local login, scan, posters, spotlight, shelves, media details, responsive layout, progress, playback, selected-audio adaptive stream, logout")

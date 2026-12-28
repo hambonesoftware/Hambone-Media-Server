@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
             desktop=browser.new_page(viewport={"width":1440,"height":900},accept_downloads=True);errors=[]
             desktop.on("pageerror",lambda e:errors.append(str(e)))
             desktop.on("dialog",lambda d:d.accept())
+            def all_desktop():
+                desktop.locator("#all-link").click();expect(desktop.locator("#media")).to_have_class("library grid-library")
             def sign_in(pg,path,name,pw):
                 pg.goto(base+path);pg.locator("#username").fill(name);pg.locator("#password").fill(pw);pg.get_by_role("button",name="Sign in",exact=True).click()
                 expect(pg.locator("#dashboard")).to_be_visible()
@@ -52,8 +54,8 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
             eventually(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==1,"scan")
             item=desktop.request.get(base+"/api/media").json()["items"][0]
             assert desktop.request.get(base+"/api/downloads/capabilities").json()["eligible"] is False
-            desktop.locator("#settings-close").click();desktop.locator("#all-link").click()
-            desktop.get_by_role("button",name="Details for Original tone",exact=True).click()
+            desktop.locator("#settings-close").click();all_desktop()
+            desktop.locator("#media.grid-library").get_by_role("button",name="Details for Original tone",exact=True).click()
             detail=desktop.locator("#media-detail");expect(detail.get_by_role("button",name="Download original")).to_have_count(0)
             detail.get_by_role("button",name="Close details").click()
             desktop.locator("#settings-link").click();desktop.locator("#admin-panel summary").click()
@@ -61,10 +63,10 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
             desktop.locator("#downloads-enable").click()
             expect(desktop.locator("#download-policy-state")).to_contain_text("Enabled")
             capture(desktop,"desktop-download-policy-1440")
-            desktop.locator("#settings-close").click();desktop.locator("#all-link").click();desktop.get_by_role("button",name="Details for Original tone",exact=True).click()
+            desktop.locator("#settings-close").click();all_desktop();desktop.locator("#media.grid-library").get_by_role("button",name="Details for Original tone",exact=True).click()
             expect(detail.get_by_role("button",name="Download original")).to_be_visible()
             with desktop.expect_download(timeout=30000) as download_event:detail.get_by_role("button",name="Download original").click()
-            dl=download_event.value;assert dl.suggested_filename=="Original tone.wav",dl.suggested_filename
+            dl=download_event.value;assert dl.suggested_filename==f"Hambone-{item['id']}-Original tone.wav",dl.suggested_filename
             saved=root/"desktop-copy.wav";dl.save_as(saved);assert saved.read_bytes()==original.read_bytes()
             detail.get_by_role("button",name="Play",exact=True).click()
             eventually(desktop,lambda:desktop.locator("#video").evaluate("v=>v.readyState")>=1,"real direct audio")

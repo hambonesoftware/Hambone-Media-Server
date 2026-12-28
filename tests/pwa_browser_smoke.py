@@ -172,6 +172,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             ctx.set_offline(True);page.reload(wait_until="domcontentloaded")
             page.get_by_role("button",name="Sign in",exact=True).wait_for()
             assert page.locator("article.card").count()==0
+            assert page.locator("#group-title").inner_text()=="" and page.locator("#subheading").inner_text()==""
+            assert page.locator("#photo").get_attribute("alt")==""
             assert not errors,errors
             browser.close()
         print("PASS: cinematic 390px home shelves, real poster ratio/load, details, local login/search/direct/seek/favorite/HLS alternate audio, shell-only cache, offline private-data denial/logout")

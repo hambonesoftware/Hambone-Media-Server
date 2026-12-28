@@ -104,8 +104,10 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             page.locator("#metadata-form [name=summary]").fill("Updated locally in the browser fixture")
             page.locator("#metadata-form [name=director]").fill("Synthetic director")
             page.get_by_role("button",name="Save metadata").click()
-            eventually(page,lambda:page.request.get(base+f"/api/media/{family_id}").json()["metadata"].get("summary")=="Updated locally in the browser fixture","metadata save")
+            eventually(page,lambda:(lambda meta:meta.get("summary")=="Updated locally in the browser fixture" and meta.get("director")=="Synthetic director")(page.request.get(base+f"/api/media/{family_id}").json()["metadata"]),"metadata save")
+            expect(page.locator("#metadata-dialog")).to_be_hidden()
             card(page,"Family Film").get_by_role("button",name="Details for Family Film").click();expect(detail).to_contain_text("Synthetic director")
+            expect(detail).to_contain_text("Updated locally in the browser fixture")
             detail.get_by_role("button",name="Close details").click()
             # Create a family collection, reorder two real items, persist then play queue.
             for title in ("Family Film","Adult Film"):
@@ -145,6 +147,11 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             page.locator("#settings-link").click() if page.locator("#settings-panel").is_hidden() else None
             if page.locator("#admin-panel").get_attribute("open") is None:page.locator("#admin-panel summary").click()
             expect(page.locator("#provider-panel")).to_be_visible()
+            if "encoder_active" in page.request.get(base+"/api/admin/diagnostics").json():
+                expect(page.locator("#resource-status")).to_be_visible()
+                expect(page.locator("#resource-status")).to_contain_text("Encoder")
+                expect(page.locator("#resource-status")).to_contain_text("Adaptive streams")
+                expect(page.locator("#resource-status")).to_contain_text("Downloads")
             assert page.locator("#provider-token").get_attribute("type")=="password"
             page.locator("#provider-token").fill("fixture-only-local-token")
             page.get_by_role("button",name="Enable metadata & artwork").click()
