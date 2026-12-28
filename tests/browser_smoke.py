@@ -149,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             # Exercise server-side track selection on a distinct dual-audio original.
             # Native browser direct playback is not a prerequisite for conversion.
             page.locator("#view").select_option("")
+            expect(page.locator("#media")).to_have_class("library grid-library")
             dual_card=page.locator("#media article").filter(has=page.get_by_role("heading",name="Dual audio source",exact=True))
             dual_card.get_by_role("button",name="Play",exact=True).click()
             page.locator("#audio-stream-label").wait_for()
