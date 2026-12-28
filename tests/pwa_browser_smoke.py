@@ -12,7 +12,8 @@ import tempfile
 import time
 import urllib.request
 import pexpect
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
+from fixture_art import artwork
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 binary=pathlib.Path(os.environ.get("HAMBONE_BIN",ROOT/"target/debug/hambone-media-server"))
@@ -26,8 +27,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24","-t","6","-c:v","libvpx","-pix_fmt","yuv420p",str(media/"Fixture.webm")],check=True)
     subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=24","-f","lavfi","-i","sine=frequency=430:sample_rate=48000","-f","lavfi","-i","sine=frequency=970:sample_rate=48000","-map","0:v:0","-map","1:a:0","-map","2:a:0","-c:v","libvpx","-c:a","libvorbis","-metadata:s:a:1","title=Alternate audio","-t","4",str(media/"Dual Audio.webm")],check=True)
     # Real adjacent poster fixture, not proprietary art.
-    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=400x600:rate=1","-frames:v","1","-threads","1",str(media/"Fixture-poster.png")],check=True)
-    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=1","-frames:v","1","-threads","1",str(media/"Fixture-fanart.png")],check=True)
+    artwork(media/"Fixture-poster.png",400,600)
+    artwork(media/"Fixture-fanart.png",640,360)
+    artwork(media/"Dual Audio-poster.png",400,600,1)
+    artwork(media/"Dual Audio-fanart.png",640,360,1)
     (media/"Fixture.json").write_text(json.dumps({"title":"Fixture","year":2020,"summary":"Synthetic cinematic fixture"}))
     shutil.copyfile(media/"Fixture.webm",media/"Example Show (2020) S01E01.webm")
     password=secrets.token_urlsafe(20)
@@ -72,8 +75,22 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.locator(".shelf").filter(has=page.get_by_role("heading",name="Recently added",exact=True)).get_by_role("button",name="View all →").click()
             page.get_by_role("heading",name="Recently added",exact=True).wait_for()
             page.locator("#kind-filter").select_option("show")
+            expect(page.locator("#media article.card")).to_have_count(1)
             page.locator("#kind-filter").select_option("movie")
+            expect(page.locator("#media article.card")).to_have_count(2)
             page.get_by_role("button",name="Library",exact=True).click()
+            if os.environ.get("HMS_GROUPS_REQUIRED")=="1":
+                groups=page.request.get(base+"/api/groups?facet=series").json()
+                assert groups["total"]>=1
+                group=groups["items"][0]
+                page.locator("#facet-filter").select_option("series")
+                page.get_by_role("button",name="Open "+group["title"],exact=True).click()
+                expect(page.locator("#group-title")).to_have_text(group["title"])
+                expect(page.locator("#media article.card")).to_have_count(group["count"])
+                capture(page,"pwa-series-390")
+                page.locator("#group-back").click()
+                expect(page.get_by_role("button",name="Open "+group["title"],exact=True)).to_be_visible()
+                page.locator("#facet-filter").select_option("")
             card=page.locator("#media article.card").filter(has=page.get_by_role("heading",name="Fixture",exact=True))
             card.wait_for()
             def until(predicate,label,seconds=30):

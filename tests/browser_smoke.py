@@ -3,6 +3,7 @@ Requires ffmpeg, chromium, pexpect and playwright (Python packages) installed.
 Run after cargo build --locked, with optional HAMBONE_BIN and CHROMIUM_BIN.
 """
 import os
+import json
 import pathlib
 import secrets
 import shutil
@@ -13,6 +14,7 @@ import time
 import urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright, expect
+from fixture_art import artwork
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 binary = pathlib.Path(os.environ.get("HAMBONE_BIN", ROOT / "target/debug/hambone-media-server"))
@@ -40,16 +42,24 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                     "libvpx", "-pix_fmt", "yuv420p", str(media / "Dual audio source.webm")],
                    check=True)
     # Create a real portrait artwork and local title metadata to exercise the visual design.
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                    "testsrc2=size=200x300:rate=1", "-frames:v", "1",
-                    "-threads", "1", str(media / "Synthetic sample-poster.png")], check=True)
-    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=640x360:rate=1","-frames:v","1","-threads","1",str(media/"Synthetic sample-fanart.png")],check=True)
-    shutil.copyfile(media/"Synthetic sample-fanart.png",media/"Dual audio source-fanart.png")
+    artwork(media/"Synthetic sample-poster.png",200,300)
+    artwork(media/"Synthetic sample-fanart.png",640,360)
+    artwork(media/"Dual audio source-poster.png",200,300,1)
+    artwork(media/"Dual audio source-fanart.png",640,360,1)
     (media / "Fixture photo.png").write_bytes((media/"Synthetic sample-poster.png").read_bytes())
     (media / "Synthetic sample.en.srt").write_text("1\n00:00:00,000 --> 00:00:03,000\nGenerated caption\n",encoding="utf-8")
     (media / "Synthetic sample.nfo").write_text(
         "<movie><title>Synthetic sample</title><year>2026</year><genre>Adventure</genre>"
         "<plot>Our synthetic hero.</plot><mpaa>G</mpaa><director>Fixture Director</director></movie>", encoding="utf-8")
+    if os.environ.get("HMS_GROUPS_REQUIRED")=="1":
+        for episode in (2,1):
+            name=f"Zed Fixture Show S01E{episode:02d}"
+            shutil.copyfile(media/"Synthetic sample.webm",media/(name+".webm"))
+            (media/(name+".json")).write_text(json.dumps({"title":f"Zed Episode {episode}","series":"Zed Fixture Show","season":1,"episode":episode,"rating":"G"}))
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=440:sample_rate=44100","-t","2",str(media/"Zed Music.mp3")],check=True)
+        (media/"Zed Music.json").write_text(json.dumps({"title":"Zed Music","artist":"Zed Artist","album":"Zed Album","rating":"G"}))
+        album=media/"Zed Photo Album";album.mkdir()
+        artwork(album/"Zed Landscape.png",640,360)
     password = secrets.token_urlsafe(20)
     child = pexpect.spawn(str(binary), ["--data-dir", str(data), "create-user",
                                       "--username", "admin", "--admin"],
@@ -127,6 +137,21 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             assert poster.evaluate("e => e.naturalWidth === 200 && e.naturalHeight === 300")
             ratio = poster.evaluate("e => e.getBoundingClientRect().width / e.getBoundingClientRect().height")
             assert abs(ratio - 2/3) < .05
+            if os.environ.get("HMS_GROUPS_REQUIRED")=="1":
+                for facet,expected in [("series",2),("artist",1),("album",1),("photo_album",1),("genre",1)]:
+                    groups=page.request.get(url+"/api/groups?facet="+facet).json()
+                    assert groups["total"]>0,(facet,groups)
+                    match=next((g for g in groups["items"] if "Zed" in g["title"] or facet=="genre" and g["title"]=="Adventure"),None)
+                    assert match is not None,(facet,groups)
+                    page.locator(f'[data-facet="{facet}"]').click()
+                    page.get_by_role("button",name="Open "+match["title"],exact=True).click()
+                    expect(page.locator("#group-title")).to_have_text(match["title"])
+                    expect(page.locator("#media article")).to_have_count(expected)
+                    if facet=="series":
+                        assert page.locator("#media article h3").all_text_contents()==["Zed Episode 1","Zed Episode 2"]
+                        capture(page,"desktop-series-1440")
+                    page.locator("#group-back").click()
+                    expect(page.get_by_role("button",name="Open "+match["title"],exact=True)).to_be_visible()
             page.locator("#all-link").click()
             expect(page.locator("#media")).to_have_class("library grid-library")
             direct_card=page.locator("#media article").filter(has=page.get_by_role("heading",name="Synthetic sample",exact=True))
@@ -186,7 +211,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             assert subtitle_source_states and all(src is None for src in subtitle_source_states),subtitle_source_states
             assert video.locator("track").count()>=1
             assert page.locator("#now-playing").is_visible()
-            assert not page.locator("#playback-options").get_attribute("open")
+            assert page.locator("#playback-options").get_attribute("open") is None
             video.evaluate("v => v.play()")
             until(lambda: video.evaluate("v => v.currentTime") > .4, "video did not advance")
             video.evaluate("v => {v.currentTime=2.0}")
