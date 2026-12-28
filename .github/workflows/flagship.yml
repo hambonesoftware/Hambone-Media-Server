@@ -1,0 +1,160 @@
+name: Flagship acceptance gate
+on:
+  push:
+    branches:
+      - 'testing/flagship**'
+      - 'feature/flagship**'
+      - 'release/flagship**'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Require all flagship feature gaps closed and generate final package'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo fmt --all --check
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install pexpect
+      - run: cargo build --locked --release
+      - name: Run full real-media and security acceptance
+        env:
+          HAMBONE_BIN: ${{ github.workspace }}/target/release/hambone-media-server
+          HMS_BIN: ${{ github.workspace }}/target/release/HMS
+        run: python3 tests/flagship_gate.py run linux --report evidence/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flagship-evidence-linux
+          path: evidence/report.json
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo build --locked --release
+      - name: Require actual Windows GUI execution
+        env:
+          HMS_BIN: ${{ github.workspace }}/target/release/HMS.exe
+        run: python tests/flagship_gate.py run windows --report evidence/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flagship-evidence-windows
+          path: evidence/report.json
+          if-no-files-found: error
+      - name: Stage verified single-executable candidate
+        if: startsWith(github.ref, 'refs/heads/release/flagship') || inputs.release == true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/HMS.exe,README.md -Destination dist
+          New-Item -ItemType Directory -Path dist/docs
+          Copy-Item docs/*.md -Destination dist/docs
+          New-Item -ItemType Directory -Path dist/licenses
+          Copy-Item web/vendor/hls.js-LICENSE,web/vendor/Apache-2.0.txt,web/vendor/README.md -Destination dist/licenses
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/heads/release/flagship') || inputs.release == true
+        with:
+          name: flagship-package-staging
+          path: dist/
+          if-no-files-found: error
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo build --locked
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python3 -m pip install pexpect playwright
+          python3 -m playwright install --with-deps chromium
+      - name: Exercise real desktop and mobile user paths
+        env:
+          HMS_VISUAL_DIR: ${{ github.workspace }}/evidence/visuals
+        run: python3 tests/flagship_gate.py run browser --report evidence/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flagship-evidence-browser
+          path: evidence/report.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flagship-visual-evidence
+          path: evidence/visuals/
+          if-no-files-found: warn
+  acceptance:
+    needs: [linux, windows, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test_flagship_gate.py
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: flagship-evidence-*
+          path: evidence/
+      - name: Validate test evidence and feature readiness
+        env:
+          STRICT_RELEASE: ${{ startsWith(github.ref, 'refs/heads/release/flagship') || inputs.release == true }}
+          MATRIX_RESULTS: ${{ join(needs.*.result, ',') }}
+        run: |
+          args=()
+          if [ "$STRICT_RELEASE" = true ]; then args+=(--release); fi
+          python3 tests/flagship_gate.py verify --reports evidence --output acceptance/coverage.json "${args[@]}"
+          # A later CI stage failure is not hidden by an earlier PASS report.
+          test "$MATRIX_RESULTS" = 'success,success,success'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flagship-coverage-report
+          path: acceptance/coverage.json
+          if-no-files-found: error
+  release:
+    needs: acceptance
+    if: startsWith(github.ref, 'refs/heads/release/flagship') || inputs.release == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: flagship-package-staging
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: flagship-coverage-report
+          path: dist/acceptance
+      - name: Verify exact executable package and strict acceptance
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, struct
+          root=pathlib.Path('dist')
+          assert [p.relative_to(root).as_posix() for p in root.rglob('*.exe')]==['HMS.exe']
+          raw=(root/'HMS.exe').read_bytes()
+          assert raw[:2]==b'MZ'
+          pe=struct.unpack_from('<I',raw,0x3c)[0]
+          assert raw[pe:pe+4]==b'PE\0\0'
+          assert struct.unpack_from('<H',raw,pe+4)[0]==0x8664
+          assert struct.unpack_from('<H',raw,pe+24+68)[0]==2
+          report=json.loads((root/'acceptance/coverage.json').read_text())
+          assert report['required_gate'] and report['status']=='release_ready' and not report['gaps'] and not report['errors']
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HMS-flagship-windows-x64
+          path: dist/
+          if-no-files-found: error
