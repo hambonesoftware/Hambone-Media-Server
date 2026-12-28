@@ -1,6 +1,7 @@
 mod catalog;
 mod client_assets;
 mod embedded;
+mod grouping;
 pub mod gui_setup;
 mod hls;
 mod lan_cert;
@@ -295,6 +296,7 @@ fn open_database(path: &Path) -> anyhow::Result<Connection> {
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);")?;
     catalog::migrate(&conn)?;
     catalog::register_kind(&conn)?;
+    grouping::register(&conn)?;
     tmdb::migrate(&conn)?;
     management::migrate_sessions(&conn)?;
     Ok(conn)
@@ -751,6 +753,7 @@ fn router_with_security(state: AppState, policy: security::Security) -> Router {
         .route("/api/admin/scan",post(scan))
         .route("/api/admin/scan/status",get(catalog::scan_status)).route("/api/media",get(catalog::browse))
         .route("/api/libraries",get(catalog::libraries))
+        .route("/api/groups",get(grouping::browse))
         .route("/api/media/{id}",get(catalog::item))
         .route("/api/media/{id}/probe",get(probe::inspect))
         .route("/api/media/{id}/subtitles",get(sidecars::subtitles))

@@ -70,3 +70,26 @@ codec support. No iOS PWA is supplied in this release.
 Progressive transcode `height` accepts only `720` (default) and `1080`; invalid values return HTTP 400. Dimensions are bounded to 1280×720 or 1920×1080 without enlarging smaller source images. CPU 1080p is Main profile level 4.0 and frame rate is capped at 30fps. `max_stream_bytes` is 5 GiB. HLS adds `fullhd/index.m3u8`, state `encoding_fullhd`, and a soft 9 GiB/job cache limit.
 
 Selectable audio: `GET/HEAD /api/media/{id}/transcode?...&audio_stream=2` and `POST /api/media/{id}/hls` body `{"start_ms":0,"audio_stream":2}` accept an optional unsigned **absolute stream index** from the authenticated `/api/media/{id}/probe` response (`streams[].index` where `codec_type` is `audio`). Explicit choices need configured FFprobe; missing/non-audio indices return 400. Omitted selection preserves first audio track if present. HLS job responses identify the selection; jobs have unique isolated caches. The dashboard labels tracks from source title/language/codec/channels. Choose a track before conversion or adaptive preparation; switching a prepared HLS track requires stopping and preparing again. Direct play remains original and browser-dependent.
+
+## Grouped library navigation
+
+`GET /api/groups?facet=series|artist|album|photo_album|genre&limit=24&offset=0`
+returns `{items:[{key,title,subtitle,count,artwork_id}],limit,offset,total}`.
+Optional `q` searches group title/subtitle and `library` narrows to an authorized
+library. The opaque lowercase hexadecimal key is generated from the group
+identity; do not construct it client-side. Series use local metadata when
+available, otherwise strict single-episode filenames; an explicit series
+year in the filename distinguishes remakes. Unattributed audio remains in
+clearly labelled unknown artist/album buckets. Photo groups expose only
+the adjacent folder label and library name, never its full path. Identical
+folder labels in separate locations remain separate groups. Genres split
+comma, semicolon, or pipe-separated labels.
+
+`GET /api/media?facet=<facet>&group=<key>&sort=episode&limit=50&offset=0`
+returns ordinary media items filtered **before** count and pagination.
+Supported sort values: `title`, `title-desc`, `newest`, `year`,
+`episode` (season/episode order), `filename` (relative path order).
+Optional existing q/kind/library/view filters still apply. Invalid facets,
+keys or sort options return 400. Both the group index, visible group count,
+representative artwork ID and member retrieval reapply current library and
+parental rating authorization; a stale key cannot grant access.

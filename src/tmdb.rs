@@ -226,6 +226,10 @@ fn looks_episode(token: &str) -> bool {
             && e.bytes().all(|b| b.is_ascii_digit())
     })
 }
+pub(crate) fn episode_group(stem: &str) -> Option<(String, Option<i64>, i64, i64)> {
+    let q = query_title(stem)?;
+    (q.kind == "tv").then_some((q.title, q.year, q.season?, q.episode?))
+}
 pub(crate) fn is_episode_title(stem: &str) -> bool {
     query_title(stem).is_some_and(|q| q.kind == "tv")
 }

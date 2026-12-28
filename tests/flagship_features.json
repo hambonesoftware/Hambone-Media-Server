@@ -75,6 +75,11 @@
         "id": "upgrade",
         "kind": "python",
         "path": "tests/upgrade_smoke.py"
+      },
+      {
+        "id": "groups_http",
+        "kind": "python",
+        "path": "tests/groups_http_smoke.py"
       }
     ],
     "windows": [
@@ -216,9 +221,10 @@
       "state": "gap",
       "evidence": [
         "mobile_browser",
-        "rust_linux"
+        "rust_linux",
+        "groups_http"
       ],
-      "remaining": "Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior."
+      "remaining": "Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing."
     },
     {
       "id": "metadata_local",
@@ -353,9 +359,10 @@
       "state": "gap",
       "evidence": [
         "rust_linux",
-        "http"
+        "http",
+        "groups_http"
       ],
-      "remaining": "Complete grouped music and photo experience and real generated audio/photo E2E playback."
+      "remaining": "Complete grouped music and photo experience and real generated audio/photo E2E playback. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing."
     },
     {
       "id": "ops",

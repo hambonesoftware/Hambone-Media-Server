@@ -138,7 +138,7 @@ pub fn add_library(c: &Connection, name: &str, kind: &str, root: &Path) -> anyho
 }
 // Ratings are conservative policy tiers, not statutory ages. Exact recognized
 // US film and television labels only; unknown/missing/ambiguous labels deny.
-const ACCESS: &str = "(EXISTS(SELECT 1 FROM users WHERE id=?1 AND admin=1)
+pub(crate) const ACCESS: &str = "(EXISTS(SELECT 1 FROM users WHERE id=?1 AND admin=1)
  OR NOT EXISTS(SELECT 1 FROM restrictions WHERE user_id=?1)
  OR (EXISTS(SELECT 1 FROM library_grants g WHERE g.user_id=?1 AND g.library_id=m.library_id)
  AND EXISTS(SELECT 1 FROM metadata age WHERE age.media_id=m.id AND
@@ -319,6 +319,9 @@ pub struct Browse {
     library: Option<i64>,
     view: Option<String>,
     kind: Option<String>,
+    facet: Option<String>,
+    group: Option<String>,
+    sort: Option<String>,
 }
 #[derive(Serialize)]
 pub struct Item {
@@ -379,7 +382,7 @@ pub fn register_kind(c: &Connection) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
-const KIND: &str = "hambone_kind(COALESCE(m.file_path,m.rel_path),l.kind,COALESCE(md.value,t.value,'{}'),COALESCE(t.kind,''))";
+pub(crate) const KIND: &str = "hambone_kind(COALESCE(m.file_path,m.rel_path),l.kind,COALESCE(md.value,t.value,'{}'),COALESCE(t.kind,''))";
 pub async fn browse(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -391,21 +394,38 @@ pub async fn browse(
     let q = p.q.unwrap_or_default();
     let view = p.view.unwrap_or_default();
     let kind = p.kind.unwrap_or_default();
+    let facet = p.facet.unwrap_or_default();
+    let group = p.group.unwrap_or_default();
+    let sort = p.sort.unwrap_or_default();
     if !(1..=200).contains(&limit)
         || offset < 0
         || q.len() > 256
         || !matches!(view.as_str(), "" | "favorites" | "continue" | "recent")
         || !matches!(kind.as_str(), "" | "movie" | "show" | "music" | "photo")
+        || !(facet.is_empty() && group.is_empty()
+            || grouping::valid_facet(&facet) && grouping::valid_key(&group))
+        || !matches!(
+            sort.as_str(),
+            "" | "title" | "title-desc" | "newest" | "year" | "episode" | "filename"
+        )
     {
         return Err(ApiError::bad("Invalid browse options"));
     }
     Ok(Json(db(&state,move|c|{
-        let condition=format!("m.present=1 AND {ACCESS} AND (?2 IS NULL OR m.library_id=?2) AND (?3='' OR instr(lower(m.title),lower(?3))>0 OR instr(lower(COALESCE(md.value,t.value,'')),lower(?3))>0) AND (?4!='favorites' OR f.media_id IS NOT NULL) AND (?4!='continue' OR (p.position_ms>0 AND p.completed=0)) AND (?5='' OR {KIND}=?5)");
+        let condition=format!("m.present=1 AND {ACCESS} AND (?2 IS NULL OR m.library_id=?2) AND (?3='' OR instr(lower(m.title),lower(?3))>0 OR instr(lower(COALESCE(md.value,t.value,'')),lower(?3))>0) AND (?4!='favorites' OR f.media_id IS NOT NULL) AND (?4!='continue' OR (p.position_ms>0 AND p.completed=0)) AND (?5='' OR {KIND}=?5) AND (?7='' OR EXISTS(SELECT 1 FROM json_each(hambone_groups(?6,COALESCE(m.file_path,m.rel_path),COALESCE(md.value,t.value,'{{}}'),{KIND},l.id,l.name)) g WHERE json_extract(g.value,'$.key')=?7))");
         let from="FROM media m JOIN libraries l ON l.id=m.library_id LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN tmdb_matches t ON t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size LEFT JOIN favorites f ON f.media_id=m.id AND f.user_id=?1 LEFT JOIN progress p ON p.media_id=m.id AND p.user_id=?1";
-        let total=c.query_row(&format!("SELECT count(*) {from} WHERE {condition}"),params![u.id,p.library,q,view,kind],|r|r.get(0))?;
-        let order=if view=="recent"{"m.added_at DESC,m.id DESC"}else{"m.title COLLATE NOCASE,m.id"};
-        let mut s=c.prepare(&format!("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),m.library_id,COALESCE(md.value,t.value,'{{}}'),f.media_id IS NOT NULL,CASE WHEN md.manual=1 THEN 'manual' WHEN md.media_id IS NOT NULL THEN 'local' WHEN t.media_id IS NOT NULL THEN 'tmdb' ELSE 'filename' END,t.tmdb_id,t.kind,{KIND} {from} WHERE {condition} ORDER BY {order} LIMIT ?6 OFFSET ?7"))?;
-        let items=s.query_map(params![u.id,p.library,q,view,kind,limit,offset],|r|{
+        let total=c.query_row(&format!("SELECT count(*) {from} WHERE {condition}"),params![u.id,p.library,q,view,kind,facet,group],|r|r.get(0))?;
+        let order=match sort.as_str() {
+            "title-desc"=>"COALESCE(json_extract(CASE WHEN json_valid(COALESCE(md.value,t.value,'')) THEN COALESCE(md.value,t.value) END,'$.title'),m.title) COLLATE NOCASE DESC,m.id",
+            "newest"=>"m.added_at DESC,m.id DESC",
+            "year"=>"json_extract(CASE WHEN json_valid(COALESCE(md.value,t.value,'')) THEN COALESCE(md.value,t.value) END,'$.year') DESC NULLS LAST,m.title COLLATE NOCASE,m.id",
+            "episode"=>"hambone_episode_index(COALESCE(m.file_path,m.rel_path),COALESCE(md.value,t.value,'{}')),m.title COLLATE NOCASE,m.id",
+            "filename"=>"COALESCE(m.file_path,m.rel_path) COLLATE NOCASE,m.id",
+            "" if view=="recent"=>"m.added_at DESC,m.id DESC",
+            _=>"COALESCE(json_extract(CASE WHEN json_valid(COALESCE(md.value,t.value,'')) THEN COALESCE(md.value,t.value) END,'$.title'),m.title) COLLATE NOCASE,m.id"
+        };
+        let mut s=c.prepare(&format!("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),m.library_id,COALESCE(md.value,t.value,'{{}}'),f.media_id IS NOT NULL,CASE WHEN md.manual=1 THEN 'manual' WHEN md.media_id IS NOT NULL THEN 'local' WHEN t.media_id IS NOT NULL THEN 'tmdb' ELSE 'filename' END,t.tmdb_id,t.kind,{KIND} {from} WHERE {condition} ORDER BY {order} LIMIT ?8 OFFSET ?9"))?;
+        let items=s.query_map(params![u.id,p.library,q,view,kind,facet,group,limit,offset],|r|{
             let path:String=r.get(3)?;let meta:Metadata=serde_json::from_str(&r.get::<_,String>(5)?).unwrap_or_default();
             let title=meta.title.clone().unwrap_or(r.get(1)?);
             Ok(Item{id:r.get(0)?,title,size:r.get(2)?,content_type:media_mime(Path::new(&path)).unwrap_or("application/octet-stream").into(),library_id:r.get(4)?,metadata:meta,favorite:r.get(6)?,metadata_source:r.get(7)?,tmdb_id:r.get(8)?,tmdb_kind:r.get(9)?,kind:r.get(10)?})
