@@ -1,6 +1,7 @@
 """Actual Windows HWND first-run GUI smoke, only in a disposable runner profile.
 No user media, credentials, network settings or real machine account changes.
 """
+from contextlib import closing
 import ctypes as C
 from ctypes import wintypes as W
 import http.cookiejar
@@ -281,9 +282,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         native_capture(restore_dlg,"native-restore-success")
         click(restore_dlg,203)
         wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"restore window closed")
-        with sqlite3.connect(recovery) as c:
+        with closing(sqlite3.connect(recovery)) as c:
             assert c.execute("SELECT count(*) FROM users WHERE username='after_backup'").fetchone()==(1,)
-        with sqlite3.connect(data/"hambone.sqlite3") as c:
+        with closing(sqlite3.connect(data/"hambone.sqlite3")) as c:
             assert c.execute("SELECT count(*) FROM users WHERE username='after_backup'").fetchone()==(0,)
         assert json.loads(cfg.read_bytes())["port"]==port
         command(101);wait_for(healthy,"tray restarted restored database")

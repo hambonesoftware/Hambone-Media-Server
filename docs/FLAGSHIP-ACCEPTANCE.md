@@ -78,3 +78,25 @@ Release mode explicitly fails when required feature gaps remain.
 The initial 0.7 audit deliberately records known gaps. Only close each after
 code, test evidence and product quality review. Update this document and
 registry with concrete evidence before shipping.
+
+## Release-candidate evidence checkpoint
+
+The integrated 1.0 candidate at `c2bc5dde696a30a4bfce60ab0b43bfafe415e819`
+ran the full Linux engine and actual desktop/touch Chromium suites successfully
+([run 52214716827](https://github.com/hambonesoftware/Hambone-Media-Server/actions/runs/52214716827)).
+The native Windows GUI also reached the explicit workflow PASS after initial
+setup, native folder selection, launch-at-sign-in toggle, real local accounts
+and playback, owned child stop/restart, private backup, validated restore and
+preserved recovery snapshot, old-session denial and graceful exit. The
+native suite's process afterward exited nonzero during Python temporary
+directory cleanup because SQLite connection context managers don't close
+the file on Windows. The acceptance test now explicitly closes both test
+inspection connections before cleanup. This correction changes test teardown
+only; it does not remove or skip any test or product assertion.
+
+The 30+ browser captures and native first-run, advanced, backup and successful
+restore captures were inspected for layout and readable controls; synthetic
+cinematic fixture art is original and not user's media. Final strict release
+mode re-runs every required suite on the exact candidate with the corrected
+teardown, checks same-commit evidence and only packages when all gates pass.
+The final coverage report is produced by that run, not copied from this note.

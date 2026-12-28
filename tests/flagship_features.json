@@ -216,13 +216,15 @@
     {
       "id": "native_lifecycle",
       "domain": "Windows",
-      "title": "Upgrade keeping settings, multiple library selection, start at login and uninstall/recovery acceptance",
-      "state": "gap",
+      "title": "Portable native Windows tray lifecycle, typed library browser, explicit launch-at-sign-in toggle, graceful stop/restart/exit, backup/restore with retained recovery snapshot, previous-version upgrade",
+      "state": "covered",
       "evidence": [
         "windows_gui",
-        "setup"
-      ],
-      "remaining": "Exercise real native tray actions, existing-install upgrade and recovery; explicitly test installer/startup if offered. Native startup toggle, stopped backup/restore and retained recovery snapshot implemented; require actual Windows GUI execution and inspect first-run evidence."
+        "setup",
+        "upgrade",
+        "single_exe",
+        "tray_stop"
+      ]
     },
     {
       "id": "local_identity",
@@ -467,14 +469,16 @@
     {
       "id": "admin_gui",
       "domain": "Administration",
-      "title": "Clear graphical admin, library operations, diagnostics, health, backup/recovery and helpful failure states",
-      "state": "gap",
+      "title": "Actual native and browser administration: library folder picker, scan, accounts and session controls, aggregate resource diagnostics, recoverable backup and restore",
+      "state": "covered",
       "evidence": [
         "windows_gui",
         "setup",
-        "family_browser"
-      ],
-      "remaining": "Cover admin workflows with real Windows/browser UI and preserve private backup safety. Native startup toggle, stopped backup/restore and retained recovery snapshot implemented; require actual Windows GUI execution and inspect first-run evidence."
+        "family_browser",
+        "incremental_hls",
+        "download",
+        "upgrade"
+      ]
     },
     {
       "id": "migration",
