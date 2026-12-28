@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.get_by_role("button",name="Sign in",exact=True).click()
             page.locator("#hero").wait_for()
             page.get_by_role("heading",name="Recently added",exact=True).wait_for()
-            assert page.locator("#hero-title").inner_text() in ("Dual Audio","Fixture")
+            assert page.locator("#hero-title").inner_text()=="Fixture"
             capture(page,"pwa-home-390")
             page.locator(".shelf").filter(has=page.get_by_role("heading",name="Recently added",exact=True)).get_by_role("button",name="View all →").click()
             page.get_by_role("heading",name="Recently added",exact=True).wait_for()

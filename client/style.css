@@ -28,3 +28,8 @@
 .photo-mode #photo{min-height:180px;max-height:65dvh;object-fit:contain;background:#090b0f;border-radius:10px}
 .queue-controls{background:#171b24;border:1px solid #343b4a;padding:.85rem;border-radius:12px;margin:.85rem 0}.queue-controls p{color:#d4dbe6;font-weight:700;margin:.2rem 0 .65rem}.queue-actions{display:flex;align-items:end;flex-wrap:wrap;gap:.55rem}.queue-actions button{min-height:44px;background:#252b36;color:#e1e8f2;border:1px solid #414855;border-radius:8px}.queue-actions button[aria-pressed=true]{color:#16191b;background:#e9ad65;border-color:#e9ad65}.queue-actions label{min-width:135px;margin:0;color:#b7c2d0}.queue-actions select{min-height:44px}
 @media(max-width:760px){.audio-mode .audio-cover{padding:1.25rem}.audio-cover>.poster-frame,.audio-cover>.poster{width:min(220px,72%)}.queue-actions{gap:.4rem}.queue-actions button{font-size:.8rem;padding:.6rem}.queue-actions label{flex:1 1 110px}}
+
+#airplay-panel{display:flex;gap:.8rem;align-items:center;flex-wrap:wrap;margin:.75rem 0;border:1px solid #343b4a;padding:.85rem;border-radius:10px;background:#171b24}
+#airplay{min-height:44px;background:#252b36;color:#f0e6d8;border:1px solid #414855;border-radius:8px}
+#airplay-panel p{flex:1 1 200px;margin:0;color:#aab3c1;font-size:.8rem}
+#downloads-panel{background:#171b24;padding:1rem;border:1px solid #343b4a;border-radius:12px}#downloads-panel button{min-height:44px;margin:.2rem}

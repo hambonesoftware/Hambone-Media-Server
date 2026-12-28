@@ -112,11 +112,13 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             assert page.locator("#settings-panel").is_hidden()
             expect(page.locator("#home-link")).to_have_attribute("aria-current","page")
             expect(page.locator(".hero-picture")).to_be_visible()
+            expect(page.locator("#spotlight h2")).to_have_text("Synthetic sample")
             page.locator(".hero-picture").evaluate("i=>i.decode()")
             assert page.locator(".hero-picture").evaluate("i=>i.naturalWidth===640")
             for width,height in [(1440,900),(768,1024),(390,844)]:
                 page.set_viewport_size({"width":width,"height":height});fit(page);page.evaluate("window.scrollTo(0,0)")
                 capture(page,f"desktop-home-{width}")
+                if width==1440:assert page.locator(".shelf-row").first.bounding_box()["y"]<800
             page.set_viewport_size({"width":1440,"height":900})
             page.keyboard.press("/")
             expect(page.locator("#search")).to_be_focused()
