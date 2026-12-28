@@ -13,6 +13,9 @@ impl Probe {
             gate: Arc::new(Semaphore::new(2)),
         }
     }
+    pub(crate) fn is_configured(&self) -> bool {
+        self.executable.is_some()
+    }
     pub fn configured(p: PathBuf) -> anyhow::Result<Self> {
         if !p.is_absolute()
             || !p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
@@ -38,7 +41,11 @@ pub async fn inspect(
 ) -> ApiResult<Json<serde_json::Value>> {
     let u = authenticated(&state, &headers).await?;
     let path = authorized_media_path(&state, u.id, id).await?;
-    Ok(Json(inspect_file(&state.probe, &path).await?))
+    let mut info = inspect_file(&state.probe, &path).await?;
+    info["playback"]["tone_mapping_supported"] = serde_json::json!(
+        state.transcoder.tone_mapping_supported() && transcode::tone_source(&info).is_some()
+    );
+    Ok(Json(info))
 }
 pub(crate) async fn inspect_file(probe: &Probe, path: &Path) -> ApiResult<serde_json::Value> {
     let exe = probe
@@ -76,7 +83,7 @@ pub(crate) async fn inspect_file(probe: &Probe, path: &Path) -> ApiResult<serde_
                 .map(OsString::from),
         );
     }
-    args.extend(["-show_entries","format=duration,bit_rate,format_name:stream=index,codec_type,codec_name,width,height,channels,sample_rate,color_transfer:stream_disposition=attached_pic:stream_tags=language,title:chapter=start_time,end_time:chapter_tags=title","-of","json","-i"].into_iter().map(OsString::from));
+    args.extend(["-show_entries","format=duration,bit_rate,format_name:stream=index,codec_type,codec_name,width,height,channels,sample_rate,pix_fmt,color_transfer,color_range,color_space,color_primaries:stream_disposition=attached_pic:stream_tags=language,title:chapter=start_time,end_time:chapter_tags=title","-of","json","-i"].into_iter().map(OsString::from));
     args.push(path.as_os_str().to_owned());
     let mut child = tokio::process::Command::new(exe.as_ref())
         .args(args)

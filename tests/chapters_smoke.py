@@ -122,7 +122,7 @@ title=Overlapping B
         pq=j(admin,paths["PQ tagged"]+"/probe")
         assert pq["chapters"]==[]
         assert pq["playback"]["hdr_transfer"]=="pq",pq
-        assert pq["playback"]["tone_mapping_supported"] is False
+        assert isinstance(pq["playback"]["tone_mapping_supported"],bool)
         pgs_info=j(admin,paths["PGS tagged"]+"/probe")
         assert pgs_info["playback"]["bitmap_subtitle_streams"]==[{"index":1,"codec":"hdmv_pgs_subtitle"}]
         assert pgs_info["playback"]["bitmap_subtitles_supported"] is False

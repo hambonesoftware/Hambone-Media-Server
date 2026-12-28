@@ -917,6 +917,10 @@ async fn run_cli(cli: Cli) -> anyhow::Result<()> {
             if let Some(path) = ffprobe {
                 server.probe = probe::Probe::configured(path)?;
             }
+            server
+                .transcoder
+                .validate_tone_mapping(server.probe.is_configured())
+                .await;
             if scan_interval_minutes > 1440 {
                 bail!("Scan interval must be 0-1440 minutes")
             }

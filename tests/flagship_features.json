@@ -117,6 +117,15 @@
         "id": "family_creation",
         "kind": "python",
         "path": "tests/family_creation_smoke.py"
+      },
+      {
+        "id": "hdr_tonemap",
+        "kind": "python",
+        "path": "tests/hdr_tone_mapping_smoke.py",
+        "pass_prefixes": [
+          "actual PQ and HLG HTTP tone-map output decoded",
+          "startup filter failure disables explicit capability"
+        ]
       }
     ],
     "windows": [
@@ -418,7 +427,7 @@
       "id": "player_quality",
       "domain": "Playback",
       "title": "Polished unified player with subtitle choice, error/fallback and keyboard/media controls, audio quality choice, chapter support where advertised",
-      "state": "gap",
+      "state": "covered",
       "evidence": [
         "desktop_browser",
         "mobile_browser",
@@ -426,8 +435,7 @@
         "media_browser",
         "chapters",
         "player_recovery_browser"
-      ],
-      "remaining": "Actual chapter backend and HDR/bitmap capability detection passed synthetic HTTP tests. New real corrupt-media/recovery+direct/prepared/fast chapter browser journey must pass."
+      ]
     },
     {
       "id": "music_photos",
@@ -503,12 +511,12 @@
     {
       "id": "gpu_actual",
       "domain": "Device-dependent",
-      "title": "Real GPU/HDR/driver support and physical 1080p performance",
+      "title": "Real GPU profiles, HDR display/colorimetry and physical 1080p performance",
       "state": "conditional",
       "evidence": [
         "rust_linux"
       ],
-      "remaining": "Actual GPU and HDR verification needs specific hardware/driver; don't advertise untested profiles or HDR."
+      "remaining": "Actual GPU, HDR device colorimetry and drivers require physical hardware; synthetic CPU PQ/HLG SDR mapping is separate."
     },
     {
       "id": "phone_actual",
@@ -558,6 +566,16 @@
       "state": "excluded",
       "evidence": [],
       "remaining": "Use installable PWA, not sideloaded IPA."
+    },
+    {
+      "id": "hdr_cpu_conversion",
+      "domain": "Playback",
+      "title": "Explicit capability-gated CPU progressive PQ/HLG HDR to SDR conversion with verified actual transformed 8-bit BT.709 H.264 output",
+      "state": "gap",
+      "evidence": [
+        "hdr_tonemap"
+      ],
+      "remaining": "Actual generated PQ and HLG HTTP, measured luma and tags, wrong/unsupported inputs rejected, no fallback passed. Require actual capability-gated GUI and final integrated tests."
     }
   ]
 }

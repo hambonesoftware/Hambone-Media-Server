@@ -109,9 +109,12 @@ link to obtain them. No codec executable is silently downloaded.
   progressive sources are not needlessly upscaled. Native client/codec support
   determines which files can play without conversion.
 - Source chapters are available from valid FFprobe chapter metadata; timings
-  are source-relative and bounded. Unsupported bitmap captions and detected
-  HDR transfer metadata are labeled honestly. HDR tone mapping and bitmap
-  subtitle rendering are not implemented.
+  are source-relative and bounded. Unsupported bitmap captions and detected HDR transfer metadata are labeled
+  honestly. Eligible tagged 10-bit PQ or HLG sources can optionally be
+  converted to SDR with a validated CPU FFmpeg filter chain. The explicit
+  mode is progressive only, fixed reference/peak assumptions; no automatic
+  HLS, GPU, Dolby Vision or display calibration claims. Bitmap subtitle
+  rendering is not implemented. See [HDR to SDR](docs/HDR-TONE-MAPPING.md).
 
 GPU progressive encoding options (NVENC/QSV/AMF) require the user's supported
 GPU, drivers and FFmpeg build. The native setup tests the selected encoder

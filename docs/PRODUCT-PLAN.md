@@ -20,7 +20,7 @@ list is [tests/flagship_features.json](../tests/flagship_features.json);
 | Catalog | Multiple non-overlapping roots; stable identities; periodic scans; search; types; grouped series/artist/album/photos/genres; pagination before filters, possible duplicate review |
 | Metadata | JSON/NFO/manual priority, local photos/posters/backdrops/subtitle sidecars; opt-in official TMDB movie/strict episode matching, cache/manual ambiguity approval, no shared token |
 | Browse | Cinematic responsive shelves, detail backdrops, continue/recent/favorites, private ordered collections and queues |
-| Playback | Direct ranges/seek/resume, bounded progressive 720/1080p conversion, validated fixed-profile fast HLS and prepared adaptive HLS, audio/caption/chapter selection and truthful playback failure/recovery |
+| Playback | Direct ranges/seek/resume, bounded progressive 720/1080p conversion, validated fixed-profile fast HLS and prepared adaptive HLS, audio/caption/chapter selection and truthful playback failure/recovery; capability-gated CPU progressive HDR→SDR |
 | Music/photos | Artist/album and album folders, original playback, next/previous, shuffle/repeat, photo slideshow |
 | Offline | Explicit administrator-opt-in original OS-managed download for unrestricted accounts; no hidden media cache, no recall of received copies |
 | Admin | Aggregate health/resource counts, scan state, user and session controls, native private backups and validated restore |
@@ -39,8 +39,7 @@ list is [tests/flagship_features.json](../tests/flagship_features.json);
   offline vault. No hidden downloads; old copies cannot be remotely revoked.
 - Physical GPU/phone/real Windows PC and live TMDB credentials require actual
   equipment or owner opt-in. Advertise only profiles verified in their
-  actual context. HDR transfer and bitmap caption detection do not mean
-  HDR tone mapping or bitmap rendering.
+  actual context. Synthetic PQ/HLG CPU SDR conversion is verified on a fixed filter chain; it is not a guarantee of physical display colorimetry, GPU/HLS tone mapping or bitmap rendering.
 - Media files and credentials remain private, no personal media in tests;
   use only licensed/authorized media and metadata.
 - No separate installer, resident Windows service, or cloud account is

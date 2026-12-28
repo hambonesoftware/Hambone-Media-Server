@@ -72,6 +72,7 @@ pub(crate) struct Transcoder {
     executable: Option<Arc<PathBuf>>,
     gate: Arc<Semaphore>,
     encoder: Encoder,
+    tone_mapping: bool,
 }
 impl Transcoder {
     pub(crate) fn disabled() -> Self {
@@ -79,6 +80,7 @@ impl Transcoder {
             executable: None,
             gate: Arc::new(Semaphore::new(MAX_CONCURRENT)),
             encoder: Encoder::Cpu,
+            tone_mapping: false,
         }
     }
     /// This path is supplied only by the local PC operator, never by an HTTP request.
@@ -98,11 +100,13 @@ impl Transcoder {
             executable: Some(Arc::new(path)),
             gate: Arc::new(Semaphore::new(MAX_CONCURRENT)),
             encoder: Encoder::Cpu,
+            tone_mapping: false,
         })
     }
     /// Validate the selected encoder with a tiny synthetic frame sequence at startup.
     /// This tests actual GPU access, not just whether an FFmpeg build lists the codec.
     pub(crate) async fn select_encoder(&mut self, encoder: Encoder) -> anyhow::Result<()> {
+        self.tone_mapping = false;
         if encoder == Encoder::Cpu {
             self.encoder = encoder;
             return Ok(());
@@ -156,6 +160,67 @@ impl Transcoder {
             self.encoder,
         )
     }
+    /// Optional CPU-only tone mapping: exercise the fixed chain and actual H.264 encoder
+    /// on two tiny generated 10-bit inputs. Failure disables the feature, not the server.
+    pub(crate) async fn validate_tone_mapping(&mut self, probe_configured: bool) {
+        self.tone_mapping = false;
+        if self.encoder != Encoder::Cpu || !probe_configured {
+            return;
+        }
+        let Some(exe) = self.executable.as_ref() else {
+            return;
+        };
+        for profile in [ToneMap::Pq, ToneMap::Hlg] {
+            let input=format!("nullsrc=s=128x72:r=5,format=yuv420p10le,geq=lum='64+876*X/W':cb=512:cr=512,setparams=range=limited:color_primaries=bt2020:color_trc={}:colorspace=bt2020nc",profile.transfer());
+            let filter = tone_filter("scale=128:72:in_range=tv:out_range=tv", profile);
+            let mut cmd = Command::new(exe.as_os_str());
+            cmd.args([
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-max_alloc",
+                "268435456",
+                "-filter_threads",
+                "1",
+                "-threads",
+                "2",
+                "-f",
+                "lavfi",
+                "-i",
+                &input,
+                "-vf",
+                &filter,
+                "-frames:v",
+                "2",
+                "-threads",
+                "2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .args(SDR_TAGS)
+            .args(["-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_remove("FFREPORT")
+            .kill_on_drop(true);
+            let Ok(mut child) = cmd.spawn() else {
+                return;
+            };
+            if !matches!(timeout(Duration::from_secs(5),child.wait()).await,Ok(Ok(s)) if s.success())
+            {
+                abort_child(&mut child).await;
+                return;
+            }
+        }
+        self.tone_mapping = true;
+    }
+    pub(crate) fn tone_mapping_supported(&self) -> bool {
+        self.tone_mapping && self.encoder == Encoder::Cpu
+    }
     pub(crate) fn acquire_permit(&self) -> ApiResult<OwnedSemaphorePermit> {
         self.gate
             .clone()
@@ -185,6 +250,7 @@ pub(crate) struct Capabilities {
     seekable: bool,
     encoder: Encoder,
     video_codec: &'static str,
+    tone_mapping_supported: bool,
 }
 pub(crate) async fn capabilities(
     State(state): State<AppState>,
@@ -199,6 +265,7 @@ pub(crate) async fn capabilities(
         requires_ffmpeg_encoders: "selected H.264 encoder and AAC",
         encoder: state.transcoder.encoder,
         video_codec: state.transcoder.encoder.codec(),
+        tone_mapping_supported: state.transcoder.tone_mapping_supported(),
         concurrent_limit: MAX_CONCURRENT,
         max_duration_seconds: MAX_DURATION,
         max_start_ms: MAX_START_MS,
@@ -211,6 +278,7 @@ pub(crate) struct Options {
     start_ms: Option<u64>,
     height: Option<u16>,
     audio_stream: Option<u32>,
+    tone_map: Option<bool>,
 }
 pub(crate) fn demuxer(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -226,6 +294,57 @@ pub(crate) fn demuxer(path: &Path) -> Option<&'static str> {
         _ => None,
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToneMap {
+    Pq,
+    Hlg,
+}
+impl ToneMap {
+    fn transfer(self) -> &'static str {
+        match self {
+            Self::Pq => "smpte2084",
+            Self::Hlg => "arib-std-b67",
+        }
+    }
+}
+const SDR_TAGS: [&str; 8] = [
+    "-color_range",
+    "tv",
+    "-color_trc",
+    "bt709",
+    "-color_primaries",
+    "bt709",
+    "-colorspace",
+    "bt709",
+];
+pub(crate) fn tone_source(info: &serde_json::Value) -> Option<ToneMap> {
+    let video = info.get("streams")?.as_array()?.iter().find(|s| {
+        s["codec_type"] == "video" && s["disposition"]["attached_pic"].as_i64() != Some(1)
+    })?;
+    let w = video["width"].as_u64()?;
+    let h = video["height"].as_u64()?;
+    if !(2..=4096).contains(&w)
+        || !(2..=2160).contains(&h)
+        || w % 2 != 0
+        || h % 2 != 0
+        || video["pix_fmt"] != "yuv420p10le"
+        || video["color_range"] != "tv"
+        || video["color_primaries"] != "bt2020"
+        || video["color_space"] != "bt2020nc"
+    {
+        return None;
+    }
+    match video["color_transfer"].as_str()? {
+        "smpte2084" => Some(ToneMap::Pq),
+        "arib-std-b67" => Some(ToneMap::Hlg),
+        _ => None,
+    }
+}
+fn tone_filter(scale: &str, profile: ToneMap) -> String {
+    // Resize before float RGB color processing; fixed validated input tags only.
+    // Nominal 100-nit SDR reference and 1000-nit source peak, not display calibration.
+    format!("{scale},zscale=tin={}:pin=bt2020:min=bt2020nc:rin=limited:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=2:peak=10,zscale=t=bt709:m=bt709:r=limited,format=yuv420p",profile.transfer())
+}
 fn offset_seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
@@ -233,6 +352,7 @@ fn offset_seconds(ms: u64) -> String {
 fn arguments(path: &Path, start_ms: u64, encoder: Encoder) -> ApiResult<Vec<OsString>> {
     arguments_for_height(path, start_ms, encoder, 720, None)
 }
+#[cfg(test)]
 fn arguments_for_height(
     path: &Path,
     start_ms: u64,
@@ -240,6 +360,19 @@ fn arguments_for_height(
     height: u16,
     audio_stream: Option<u32>,
 ) -> ApiResult<Vec<OsString>> {
+    arguments_with_tone(path, start_ms, encoder, height, audio_stream, None)
+}
+fn arguments_with_tone(
+    path: &Path,
+    start_ms: u64,
+    encoder: Encoder,
+    height: u16,
+    audio_stream: Option<u32>,
+    tone: Option<ToneMap>,
+) -> ApiResult<Vec<OsString>> {
+    if tone.is_some() && encoder != Encoder::Cpu {
+        return Err(ApiError::bad("Tone mapping requires the CPU encoder"));
+    }
     let (width, maxrate, bufsize) = match height {
         720 => (1280, "2500k", "5000k"),
         1080 => (1920, "5000k", "10000k"),
@@ -331,7 +464,11 @@ fn arguments_for_height(
             );
         }
     }
-    let filter = format!("scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2");
+    let mut filter = format!("scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2");
+    if let Some(profile) = tone {
+        filter = tone_filter(&format!("{filter}:in_range=tv:out_range=tv"), profile);
+        args.extend(SDR_TAGS.into_iter().map(OsString::from));
+    }
     args.extend(
         [
             "-maxrate",
@@ -385,12 +522,29 @@ pub(crate) async fn stream(
     let path = authorized_media_path(&state, user.id, id).await?;
     let start_ms = options.start_ms.unwrap_or(0);
     let executable = state.transcoder.executable()?;
-    let args = arguments_for_height(
+    let tone = if options.tone_map.unwrap_or(false) {
+        if !state.transcoder.tone_mapping_supported() {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CPU HDR tone mapping is unavailable on this PC",
+            ));
+        }
+        let info = super::probe::inspect_file(&state.probe, &path).await?;
+        Some(tone_source(&info).ok_or_else(|| {
+            ApiError::bad(
+                "HDR tone mapping requires tagged limited-range 10-bit BT.2020 PQ or HLG video",
+            )
+        })?)
+    } else {
+        None
+    };
+    let args = arguments_with_tone(
         &path,
         start_ms,
         state.transcoder.encoder,
         options.height.unwrap_or(720),
         options.audio_stream,
+        tone,
     )?;
     super::probe::validate_audio_stream(&state.probe, &path, options.audio_stream).await?;
     // HEAD does not reserve or launch an encoder.
@@ -518,6 +672,65 @@ async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tone_mapping_requires_known_bounded_ten_bit_source() {
+        let src = serde_json::json!({"streams":[{"codec_type":"video","width":3840,"height":2160,
+            "pix_fmt":"yuv420p10le","color_range":"tv","color_primaries":"bt2020","color_space":"bt2020nc",
+            "color_transfer":"smpte2084"}]});
+        assert_eq!(tone_source(&src), Some(ToneMap::Pq));
+        for (key, value) in [
+            ("width", serde_json::json!(7680)),
+            ("height", serde_json::json!(2161)),
+            ("pix_fmt", serde_json::json!("yuv420p")),
+            ("color_range", serde_json::json!("pc")),
+            ("color_primaries", serde_json::json!("bt709")),
+            ("color_space", serde_json::json!("unknown")),
+            ("color_transfer", serde_json::json!("bt709")),
+        ] {
+            let mut bad = src.clone();
+            bad["streams"][0][key] = value;
+            assert!(tone_source(&bad).is_none());
+        }
+        let args = arguments_with_tone(
+            Path::new("fixture.mp4"),
+            0,
+            Encoder::Cpu,
+            720,
+            None,
+            Some(ToneMap::Pq),
+        )
+        .unwrap();
+        let filter = args.windows(2).find(|w| w[0] == "-vf").unwrap()[1].to_string_lossy();
+        assert!(
+            filter.starts_with("scale=")
+                && filter.contains("tin=smpte2084")
+                && filter.contains("tonemap=mobius:desat=2:peak=10")
+        );
+        assert!(arguments_with_tone(
+            Path::new("fixture.mp4"),
+            0,
+            Encoder::Nvenc,
+            720,
+            None,
+            Some(ToneMap::Pq)
+        )
+        .is_err());
+        assert!(arguments_with_tone(
+            Path::new("fixture.mp4"),
+            0,
+            Encoder::Cpu,
+            2160,
+            None,
+            Some(ToneMap::Pq)
+        )
+        .is_err());
+        let ordinary =
+            arguments_for_height(Path::new("fixture.mp4"), 0, Encoder::Cpu, 720, None).unwrap();
+        assert!(!ordinary
+            .iter()
+            .any(|a| a.to_string_lossy().contains("tonemap=")));
+    }
 
     #[test]
     fn only_allowlisted_inputs_and_bounded_offsets() {

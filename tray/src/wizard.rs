@@ -11,7 +11,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         CreateFontW, DeleteObject, GetStockObject, GetSysColor, GetSysColorBrush, SetBkColor,
         SetTextColor, CLIP_DEFAULT_PRECIS, COLOR_GRAYTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
@@ -292,26 +292,34 @@ fn update_summary(hwnd: HWND, admin_exists: bool) {
     };
     set(hwnd,SUMMARY,format!("Account: {user}   |   Port: {port}{fallback}   |   Auto-scan: {scan} min   |   {encoder} encoder\r\n{tools}. Open Advanced to review/change."));
 }
+fn centered(width: i32, height: i32) -> (i32, i32) {
+    unsafe {
+        let mut rect: RECT = zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rect as *mut RECT).cast(), 0) != 0 {
+            return (
+                rect.left + ((rect.right - rect.left - width) / 2).max(0),
+                rect.top + ((rect.bottom - rect.top - height) / 2).max(0),
+            );
+        }
+        (
+            ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0),
+            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+        )
+    }
+}
 fn set_advanced(hwnd: HWND, show: bool) {
     unsafe {
         for id in ADV_LABELS.into_iter().chain(ADV_CONTROLS) {
             ShowWindow(get(hwnd, id), if show { SW_SHOW } else { SW_HIDE });
         }
         let width = 740;
-        let height = if show { 720 } else { 455 };
+        let height = if show { 700 } else { 455 };
         let bottom = if show { 625 } else { 365 };
         for (id, x, w) in [(SAVE, 460, 140), (CANCEL, 610, 100)] {
             SetWindowPos(get(hwnd, id), null_mut(), x, bottom, w, 27, SWP_NOZORDER);
         }
-        SetWindowPos(
-            hwnd,
-            null_mut(),
-            ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0),
-            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
-            width,
-            height,
-            SWP_NOZORDER,
-        );
+        let (x, y) = centered(width, height);
+        SetWindowPos(hwnd, null_mut(), x, y, width, height, SWP_NOZORDER);
         SetWindowTextW(
             get(hwnd, ADVANCED),
             wide(if show {
@@ -854,13 +862,14 @@ pub fn show(parent: HWND, data: &Path) -> Result<bool, String> {
         RegisterClassW(&wc); // existing class registration is harmless
         let width = 740;
         let height = 455;
+        let (x, y) = centered(width, height);
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             class.as_ptr(),
             wide("Hambone Media Server · Settings").as_ptr(),
             WS_CAPTION | WS_SYSMENU,
-            ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0),
-            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+            x,
+            y,
             width,
             height,
             parent,
@@ -1272,13 +1281,14 @@ fn database_dialog(parent: HWND, data: &Path, restore: bool) -> Result<bool, Str
         wc.hbrBackground = (COLOR_WINDOW + 1) as _;
         RegisterClassW(&wc);
         let (width, height) = (650, 285);
+        let (x, y) = centered(width, height);
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
             class.as_ptr(),
             wide(title).as_ptr(),
             WS_CAPTION | WS_SYSMENU,
-            ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0),
-            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+            x,
+            y,
             width,
             height,
             parent,

@@ -10,7 +10,7 @@ acceptance is distinguished from automated evidence.
 `.github/workflows/flagship.yml` executes:
 
 - Linux: locked Rust all-target tests with **real** FFmpeg and FFprobe fixtures,
-  actual binary HTTP/HTTPS, media decoding, full HD and adaptive preparation,
+  actual binary HTTP/HTTPS, media decoding, full HD and adaptive preparation, explicit CPU PQ/HLG SDR conversion with decoded luma and verified output color tags,
   selectable tracks, fast-stream initial decoded segment before final encoding,
   current media/account permissions and cancellation, explicit download policy
   and active interruption, metadata provider simulation and chapters,

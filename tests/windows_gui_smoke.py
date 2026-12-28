@@ -57,7 +57,7 @@ GWL_STYLE=-16
 ES_PASSWORD=0x0020
 SMTO_ABORTIFHUNG=0x0002
 
-def window(pid, cls):
+def window(pid, cls, accept=lambda hwnd:True):
     matches=[]
     @ENUM
     def collect(hwnd,_):
@@ -66,7 +66,7 @@ def window(pid, cls):
         if owner.value==pid:
             name=C.create_unicode_buffer(256)
             u.GetClassNameW(hwnd,name,len(name))
-            if name.value==cls:matches.append(hwnd)
+            if name.value==cls and accept(hwnd):matches.append(hwnd)
         return True
     u.EnumWindows(collect,0)
     return matches[0] if matches else None
@@ -196,8 +196,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         tray=wait_for(lambda:window(proc.pid,"HamboneMediaTrayWindow"),"notification controller")
         # This message is the same native command handler the tray menu uses.
         def command(ident):assert u.PostMessageW(tray,WM_COMMAND,ident,0)
-        def modal(desc):
-            return wait_for(lambda:(lambda h:h if h and u.IsWindowVisible(h) else None)(window(proc.pid,"#32770")),desc)
+        def modal(desc,ident=None):
+            return wait_for(lambda:window(proc.pid,"#32770",lambda h:u.IsWindowVisible(h) and (ident is None or bool(u.GetDlgItem(h,ident)))),desc)
         def modal_closed():
             wait_for(lambda:window(proc.pid,"#32770") is None,"native dialog closed")
         def stopped():
@@ -224,11 +224,11 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
                     except FileNotFoundError:return None
             assert startup_value() is None,"disposable profile already has HMS start-up value"
             try:
-                command(110);click(modal("startup confirmation"),6);modal_closed()
+                command(110);click(modal("startup confirmation",6),6);modal_closed()
                 expected=wait_for(startup_value,"startup value written")
                 assert expected.startswith('"') and expected.endswith('"')
                 assert pathlib.Path(expected[1:-1]).resolve()==binary.resolve()
-                command(110);click(modal("disable startup confirmation"),6);modal_closed()
+                command(110);click(modal("disable startup confirmation",6),6);modal_closed()
                 wait_for(lambda:startup_value() is None,"startup value removed")
             finally:
                 if startup_value() is not None:
@@ -252,7 +252,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         assert u.PostMessageW(chooser,WM_CLOSE,0,0);modal_closed()
         set_text(backup_dlg,201,str(snapshot));click(backup_dlg,203)
         wait_for(snapshot.is_file,"native backup file created")
-        click(modal("backup completion"),1);modal_closed()
+        click(modal("backup completion",1),1);modal_closed()
         wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"backup window closed")
         command(101);wait_for(healthy,"tray restart")
         assert request("/api/admin/users","POST",{"username":"after_backup","password":secrets.token_urlsafe(24),"admin":False})[0]==201
@@ -263,10 +263,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         click(restore_dlg,202);chooser=modal("native restore open picker")
         assert u.PostMessageW(chooser,WM_CLOSE,0,0);modal_closed()
         set_text(restore_dlg,201,str(snapshot));click(restore_dlg,203)
-        confirm=wait_for(lambda:(lambda h:h if h and u.GetDlgItem(h,6) else None)(window(proc.pid,"#32770")),"restore Yes/No confirmation")
+        confirm=modal("restore Yes/No confirmation",6)
         click(confirm,6)
         recovery=wait_for(lambda:next(iter(data.glob("recovery-before-restore-*/hambone.sqlite3")),None),"retained previous database")
-        messagebox=wait_for(lambda:(lambda h:h if h and u.GetDlgItem(h,1) and not u.GetDlgItem(h,6) else None)(window(proc.pid,"#32770")),"restore completion message")
+        messagebox=wait_for(lambda:window(proc.pid,"#32770",lambda h:u.IsWindowVisible(h) and u.GetDlgItem(h,1) and not u.GetDlgItem(h,6)),"restore completion message")
         click(messagebox,1);modal_closed()
         wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"restore window closed")
         with sqlite3.connect(recovery) as c:
