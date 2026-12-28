@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-http-") as td:
             except OSError:time.sleep(.15)
         else:raise RuntimeError("server did not start")
         assert request("/")[0]==200
-        assert b"HAMBONE" in request("/")[2]
+        assert b"<title>Hambone Media | Your cinema</title>" in request("/")[2]
         assert request("/api/media")[0]==401
         assert request("/api/auth/login","POST",{"username":"smoke_admin","password":"incorrect"})[0]==401
         status,headers,_=request("/api/auth/login","POST",{"username":"smoke_admin","password":secret})
