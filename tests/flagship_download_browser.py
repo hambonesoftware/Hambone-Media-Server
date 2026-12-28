@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
             desktop.locator("#new-username").fill("child-viewer");desktop.locator("#new-password").fill(viewer_pw)
             desktop.get_by_role("button",name="Create account").click()
             account=desktop.locator("#accounts .account").filter(has_text="child-viewer");expect(account).to_be_visible()
+            initial=next(a for a in desktop.request.get(base+"/api/admin/users").json() if a["username"]=="child-viewer")
+            assert initial["restricted"] and initial["libraries"]==[] and initial["max_rating"]==0
             account.get_by_role("checkbox",name="Restrict libraries and content ratings").check()
             lib=desktop.request.get(base+"/api/libraries").json()[0]
             account.get_by_role("checkbox",name=lib["name"],exact=True).check();account.get_by_role("combobox").select_option("0");account.get_by_role("button",name="Save access").click()

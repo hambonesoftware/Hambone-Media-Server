@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
         artwork(path.with_name(path.stem+"-poster.png"),200,300,index)
         artwork(path.with_name(path.stem+"-fanart.png"),640,360,index)
     (media/"Family Film.en.srt").write_text("1\n00:00:00,000 --> 00:00:05,000\nSynthetic family caption\n",encoding="utf-8")
-    admin_pw=secrets.token_urlsafe(24);viewer_pw=secrets.token_urlsafe(24);new_pw=secrets.token_urlsafe(24)
+    admin_pw=secrets.token_urlsafe(24);viewer_pw=secrets.token_urlsafe(24);new_pw=secrets.token_urlsafe(24);adult_pw=secrets.token_urlsafe(24);second_admin_pw=secrets.token_urlsafe(24)
     child=pexpect.spawn(str(BIN),["--data-dir",str(data),"create-user","--username","admin","--admin"],encoding="utf-8",timeout=30)
     child.expect("Local password");child.sendline(admin_pw);child.expect("Confirm password");child.sendline(admin_pw);child.expect("Local user created");child.expect(pexpect.EOF);child.close();assert child.exitstatus==0
     with socket.socket() as sock:sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
@@ -175,10 +175,36 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             assert provider_payloads[-1]=={"enabled":False}
             # Real account creation and restriction. No token or provider fixture is
             # involved in the access, ratings, local sessions or password paths.
+            expect(page.locator("#viewer-restricted")).to_be_checked()
             page.locator("#new-username").fill("family-viewer");page.locator("#new-password").fill(viewer_pw)
-            page.get_by_role("button",name="Create account").click()
-            account=page.locator("#accounts .account").filter(has_text="family-viewer")
-            expect(account).to_be_visible()
+            with page.expect_request(lambda r:r.url.endswith("/api/admin/users") and r.method=="POST") as create:
+                page.get_by_role("button",name="Create account").click()
+            payload=create.value.post_data_json
+            assert payload["restricted"] is True and payload["libraries"]==[] and payload["max_rating"]==0 and payload["admin"] is False
+            account=page.locator("#accounts .account").filter(has_text="family-viewer");expect(account).to_be_visible()
+            initial=next(a for a in page.request.get(base+"/api/admin/users").json() if a["username"]=="family-viewer")
+            assert initial["restricted"] and initial["libraries"]==[] and initial["max_rating"]==0
+            ungranted=browser.new_page();login(ungranted,"family-viewer",viewer_pw);all_media(ungranted)
+            expect(ungranted.locator("#media article")).to_have_count(0)
+            assert ungranted.request.get(base+"/api/media").json()["total"]==0
+            assert ungranted.request.get(base+f"/api/media/{family_id}/stream").status in (403,404)
+            ungranted.close()
+            # Explicitly selected adult viewer is unrestricted; administrator fields are omitted.
+            page.locator("#new-username").fill("adult-viewer");page.locator("#new-password").fill(adult_pw);page.locator("#viewer-unrestricted").check()
+            with page.expect_request(lambda r:r.url.endswith("/api/admin/users") and r.method=="POST") as adult_create:
+                page.get_by_role("button",name="Create account").click()
+            assert adult_create.value.post_data_json["restricted"] is False
+            expect(page.locator("#accounts .account").filter(has_text="adult-viewer")).to_be_visible()
+            adult=browser.new_page();login(adult,"adult-viewer",adult_pw);all_media(adult)
+            expect(card(adult,"Family Film")).to_be_visible();expect(card(adult,"Adult Film")).to_be_visible();adult.close()
+            expect(page.locator("#viewer-restricted")).to_be_checked()
+            page.locator("#new-username").fill("second-admin");page.locator("#new-password").fill(second_admin_pw);page.locator("#new-admin").check()
+            expect(page.locator("#new-viewer-scope")).to_be_hidden()
+            with page.expect_request(lambda r:r.url.endswith("/api/admin/users") and r.method=="POST") as admin_create:
+                page.get_by_role("button",name="Create account").click()
+            assert admin_create.value.post_data_json["admin"] is True and not any(k in admin_create.value.post_data_json for k in ["restricted","libraries","max_rating"])
+            expect(page.locator("#accounts .account").filter(has_text="second-admin")).to_contain_text("Administrator")
+            expect(page.locator("#viewer-restricted")).to_be_checked()
             account.get_by_role("checkbox",name="Restrict libraries and content ratings").check()
             library_name=page.request.get(base+"/api/libraries").json()[0]["name"]
             account.get_by_role("checkbox",name=library_name,exact=True).check()
@@ -223,7 +249,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             second.close();viewer.close()
             assert not errors,errors
             browser.close()
-        print("PASS: real browser metadata edit, ordered collection/queue/delete, subtitle track, 720p playback, isolated TMDB provider fixture enable/disable/ambiguity/stop/review, real family roles and rating/library ACL, touch detail, individual session revocation, password change, administrator session revoke")
+        print("PASS: real browser metadata edit, ordered collection/queue/delete, subtitle track, 720p playback, isolated TMDB provider fixture enable/disable/ambiguity/stop/review, atomic default family denial, explicit adult and admin scope, real family rating/library ACL, touch detail, individual session revocation, password change, administrator session revoke")
     finally:
         server.terminate()
         try:server.wait(timeout=10)

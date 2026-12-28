@@ -119,6 +119,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                 page.set_viewport_size({"width":width,"height":height});fit(page);page.evaluate("window.scrollTo(0,0)")
                 capture(page,f"desktop-home-{width}")
                 if width==1440:assert page.locator(".shelf-row").first.bounding_box()["y"]<800
+                if width>=768:
+                    overflow=page.locator(".sidebar .side-link").evaluate_all("buttons => buttons.filter(b=>b.getClientRects().length&&b.scrollWidth>b.clientWidth+2).map(b=>b.innerText)")
+                    assert not overflow,("clipped sidebar labels",width,overflow)
+                    assert page.locator(".sidebar [aria-current=page]").count()==1
             page.set_viewport_size({"width":1440,"height":900})
             page.keyboard.press("/")
             expect(page.locator("#search")).to_be_focused()
@@ -308,6 +312,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             expect(viewer.locator("#admin-panel")).to_be_hidden()
             expect(viewer.locator("#scan")).to_be_hidden()
             assert viewer.request.get(url+"/api/admin/users").status==403
+            assert viewer.request.get(url+"/api/media").json()["total"]==0
             viewer.get_by_role("button",name="Sign out").click();viewer.close()
             capture(page,"desktop-settings-1440")
             page.get_by_role("button", name="Sign out").click()
