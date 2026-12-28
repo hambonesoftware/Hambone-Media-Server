@@ -34,6 +34,13 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
     gallery=media/"Synthetic gallery";gallery.mkdir()
     for i in range(1,4):
         artwork(gallery/f"Photo {i}.png",640,360,i%2)
+    required_duplicates=os.environ.get("HMS_DUPLICATES_REQUIRED")=="1"
+    if required_duplicates:
+        first=media/"Candidate first.webm"
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=size=160x90:rate=10","-t","1","-c:v","libvpx",str(first)],check=True)
+        second=media/"Candidate second.webm";shutil.copyfile(first,second)
+        for candidate in (first,second):
+            candidate.with_suffix(".json").write_text(json.dumps({"title":"Candidate Film","year":2024,"rating":"G"}))
     password=secrets.token_urlsafe(24)
     child=pexpect.spawn(str(BIN),["--data-dir",str(data),"create-user","--username","admin","--admin"],encoding="utf-8",timeout=30)
     child.expect("Local password");child.sendline(password);child.expect("Confirm password");child.sendline(password);child.expect("Local user created");child.expect(pexpect.EOF);child.close();assert child.exitstatus==0
@@ -55,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
                 page.goto(base+path);page.locator("#username").fill("admin");page.locator("#password").fill(password);page.get_by_role("button",name="Sign in",exact=True).click();expect(page.locator("#dashboard")).to_be_visible()
             sign_in(desktop,"/")
             desktop.locator("#settings-link").click();desktop.locator("#scan").click()
-            eventually(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==6,"real music/photo scan")
+            eventually(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==(8 if required_duplicates else 6),"real music/photo scan")
             desktop.locator("#settings-close").click()
             # Group entrypoints from desktop navigation, then actual browser audio.
             desktop.locator('[data-facet="album"]').click()
@@ -105,6 +112,13 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             desktop.locator("#slideshow").click();expect(desktop.locator("#slideshow")).to_have_attribute("aria-pressed","false")
             desktop.wait_for_timeout(3400);expect(desktop.locator("#playing-title")).to_have_text("Photo 2")
             desktop.locator("#close-player").click();assert desktop.locator("#queue-controls").is_hidden()
+            if required_duplicates:
+                desktop.locator('[data-facet="duplicates"]').click()
+                desktop.get_by_role("button",name="Open Candidate Film",exact=True).click()
+                expect(desktop.locator("#media article")).to_have_count(2)
+                expect(desktop.locator("#group-play")).to_be_hidden()
+                assert first.exists() and second.exists()
+                capture(desktop,"desktop-duplicates-1440")
             # Mobile viewport with genuine Playwright touchscreen tap and isolated login.
             mobile=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,has_touch=True)
             mobile.on("pageerror",lambda e:errors.append(str(e)))
@@ -126,6 +140,12 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             mobile.locator("#slideshow").tap();expect(mobile.locator("#playing-title")).to_have_text("Photo 2",timeout=8000)
             mobile.locator("#slideshow").tap();capture(mobile,"pwa-photo-390")
             mobile.locator("#close-player").tap();assert mobile.locator("#player-card").is_hidden()
+            if required_duplicates:
+                mobile.locator("#facet-filter").select_option("duplicates")
+                mobile.get_by_role("button",name="Open Candidate Film",exact=True).tap()
+                expect(mobile.locator("#media article.card")).to_have_count(2)
+                expect(mobile.locator("#group-play")).to_be_hidden()
+                capture(mobile,"pwa-duplicates-390")
             assert not errors,errors
             browser.close()
         print("PASS: actual grouped album/artist browsing, decoded WAV playback, queue ordering/previous/next/shuffle/repeat, decoded photo album/paused slideshow, touch PWA audio/photo and 44px target")

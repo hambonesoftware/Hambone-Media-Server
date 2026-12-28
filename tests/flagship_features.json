@@ -154,6 +154,16 @@
         "path": "tests/flagship_media_browser.py"
       },
       {
+        "id": "browser_performance",
+        "kind": "python",
+        "path": "tests/browser_performance_smoke.py"
+      },
+      {
+        "id": "download_browser",
+        "kind": "python",
+        "path": "tests/flagship_download_browser.py"
+      },
+      {
         "id": "visual_evidence",
         "kind": "python",
         "path": "tests/visual_evidence_smoke.py"
@@ -267,9 +277,10 @@
         "mobile_browser",
         "rust_linux",
         "groups_http",
-        "catalog_performance"
+        "catalog_performance",
+        "media_browser"
       ],
-      "remaining": "Implement or verify first-class grouped TV/season views, sort/filter, duplicate and incremental behavior. Group API real HTTP suite now written; require integrated grouped browser navigation and playback before closing. 512-file real fixture measures scan/pagination/group timing and add/remove/change stable IDs; integrated CI and browser timings still required."
+      "remaining": "Grouped series/artist/album/genre/photo, sorted members before pagination, possible duplicate candidates and ACLs implemented. Root HTTP grouped test passed. Require current integrated browser group+duplicate flows."
     },
     {
       "id": "metadata_local",
@@ -459,9 +470,10 @@
       "evidence": [
         "desktop_browser",
         "mobile_browser",
-        "catalog_performance"
+        "catalog_performance",
+        "browser_performance"
       ],
-      "remaining": "Add reproducible benchmark evidence without arbitrary claims on real hardware. 512-file real fixture measures scan/pagination/group timing and add/remove/change stable IDs; integrated CI and browser timings still required."
+      "remaining": "Measured 512-file catalog scan/filter/group; need actual desktop/mobile 128-title login-to-home/search/time-to-decoded-playing-frame and integrated fast-stream timing green."
     },
     {
       "id": "installation_pwa",
@@ -513,7 +525,8 @@
       "title": "Casting/sync, offline user-approved download with quota, optional remote connectivity",
       "state": "gap",
       "evidence": [
-        "download"
+        "download",
+        "download_browser"
       ],
       "remaining": "Explicit admin opt-in original OS download backend passed real HTTP+trusted HTTPS; require integrated GUI test. Physical native AirPlay/overlay network conditional; no in-app vault, third-party receiver, or remote provisioning."
     },

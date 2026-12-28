@@ -27,6 +27,10 @@ expected={
   "desktop-photo-1440":(1440,900),
   "pwa-music-390":(390,844),
   "pwa-photo-390":(390,844),
+  "desktop-download-policy-1440":(1440,900),
+  "pwa-download-detail-390":(390,844),
+  "desktop-duplicates-1440":(1440,900),
+  "pwa-duplicates-390":(390,844),
 }
 for name,size in expected.items():
     path=folder/(name+".png")
