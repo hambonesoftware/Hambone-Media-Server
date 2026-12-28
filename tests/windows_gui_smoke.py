@@ -51,6 +51,7 @@ if not u.FindWindowW("Shell_TrayWnd",None):
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 binary=pathlib.Path(os.environ.get("HMS_BIN",ROOT/"target/release/HMS.exe"))
 WM_SETTEXT=0x000C
+WM_GETTEXT=0x000D
 WM_COMMAND=0x0111
 WM_CLOSE=0x0010
 GWL_STYLE=-16
@@ -70,6 +71,13 @@ def window(pid, cls, accept=lambda hwnd:True):
         return True
     u.EnumWindows(collect,0)
     return matches[0] if matches else None
+
+def read_control_text(hwnd,ident):
+    field=u.GetDlgItem(hwnd,ident)
+    if not field:return ""
+    contents=C.create_unicode_buffer(2048);result=C.c_size_t()
+    if not u.SendMessageTimeoutW(field,WM_GETTEXT,len(contents),C.addressof(contents),SMTO_ABORTIFHUNG,3000,C.byref(result)):return ""
+    return contents.value
 
 def set_control_text(field,text):
     assert field, "Missing native text control"
@@ -252,7 +260,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         assert u.PostMessageW(chooser,WM_CLOSE,0,0);modal_closed()
         set_text(backup_dlg,201,str(snapshot));click(backup_dlg,203)
         wait_for(snapshot.is_file,"native backup file created")
-        click(modal("backup completion",1),1);modal_closed()
+        wait_for(lambda:"Backup saved." in read_control_text(backup_dlg,205),"real backup success status")
+        native_capture(backup_dlg,"native-backup-success")
+        click(backup_dlg,203)
         wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"backup window closed")
         command(101);wait_for(healthy,"tray restart")
         assert request("/api/admin/users","POST",{"username":"after_backup","password":secrets.token_urlsafe(24),"admin":False})[0]==201
@@ -266,8 +276,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         confirm=modal("restore Yes/No confirmation",6)
         click(confirm,6)
         recovery=wait_for(lambda:next(iter(data.glob("recovery-before-restore-*/hambone.sqlite3")),None),"retained previous database")
-        messagebox=wait_for(lambda:window(proc.pid,"#32770",lambda h:u.IsWindowVisible(h) and u.GetDlgItem(h,1) and not u.GetDlgItem(h,6)),"restore completion message")
-        click(messagebox,1);modal_closed()
+        wait_for(lambda:"Database restored." in read_control_text(restore_dlg,205),"real restore success status")
+        assert pathlib.Path(read_control_text(restore_dlg,201)).resolve()==recovery.resolve()
+        native_capture(restore_dlg,"native-restore-success")
+        click(restore_dlg,203)
         wait_for(lambda:window(proc.pid,"HamboneDatabaseWindow") is None,"restore window closed")
         with sqlite3.connect(recovery) as c:
             assert c.execute("SELECT count(*) FROM users WHERE username='after_backup'").fetchone()==(1,)

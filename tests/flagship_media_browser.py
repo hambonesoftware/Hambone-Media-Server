@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             # Real decoded PNGs, photo queue, slideshow and explicit pause.
             desktop.locator('[data-facet="photo_album"]').click()
             album_card=desktop.get_by_role("button",name="Open Synthetic gallery",exact=True)
-            album_art=album_card.locator("img");album_art.evaluate("i=>i.decode()")
+            album_card.scroll_into_view_if_needed();album_art=album_card.locator("img");album_art.evaluate("i=>i.decode()")
             assert album_art.evaluate("i=>i.naturalWidth===640&&i.naturalHeight===360"),"authorized group photo thumbnail"
             album_card.click();desktop.locator("#group-play").click()
             expect(desktop.locator("#playing-title")).to_have_text("Photo 1")
@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             mobile.locator("#close-player").tap()
             mobile.locator("#facet-filter").select_option("photo_album")
             mobile_album=mobile.get_by_role("button",name="Open Synthetic gallery",exact=True)
-            mobile_art=mobile_album.locator("img");mobile_art.evaluate("i=>i.decode()")
+            mobile_album.scroll_into_view_if_needed();mobile_art=mobile_album.locator("img");mobile_art.evaluate("i=>i.decode()")
             assert mobile_art.evaluate("i=>i.naturalWidth===640&&i.naturalHeight===360"),"PWA photo album thumbnail"
             mobile_album.tap();mobile.locator("#group-play").tap()
             expect(mobile.locator("#playing-title")).to_have_text("Photo 1");mobile.locator("#photo").evaluate("i=>i.decode()")

@@ -188,6 +188,11 @@
         "path": "tests/flagship_player_recovery_browser.py"
       },
       {
+        "id": "hdr_browser",
+        "kind": "python",
+        "path": "tests/flagship_hdr_browser.py"
+      },
+      {
         "id": "visual_evidence",
         "kind": "python",
         "path": "tests/visual_evidence_smoke.py"
@@ -573,7 +578,8 @@
       "title": "Explicit capability-gated CPU progressive PQ/HLG HDR to SDR conversion with verified actual transformed 8-bit BT.709 H.264 output",
       "state": "gap",
       "evidence": [
-        "hdr_tonemap"
+        "hdr_tonemap",
+        "hdr_browser"
       ],
       "remaining": "Actual generated PQ and HLG HTTP, measured luma and tags, wrong/unsupported inputs rejected, no fallback passed. Require actual capability-gated GUI and final integrated tests."
     }

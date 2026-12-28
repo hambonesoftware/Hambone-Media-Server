@@ -1177,6 +1177,7 @@ const DB_BROWSE: i32 = 202;
 const DB_ACTION: i32 = 203;
 const DB_CANCEL: i32 = 204;
 const DB_NOTE: i32 = 205;
+const DB_LABEL: i32 = 206;
 struct DatabaseDialog {
     data: PathBuf,
     restore: bool,
@@ -1246,17 +1247,38 @@ unsafe extern "system" fn database_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }),
         DB_ACTION => DB_UI.with(|cell|{
             if let Ok(mut state)=cell.try_borrow_mut(){if let Some(state)=state.as_mut(){
+                if state.result {DestroyWindow(hwnd);return;}
                 let Some(selected)=path(hwnd,DB_PATH).ok().flatten() else {set(hwnd,DB_NOTE,"Choose a backup file or destination first.");return;};
                 if !selected.is_absolute(){set(hwnd,DB_NOTE,"Choose an absolute local path.");return;}
                 if state.restore && message(hwnd,"Restore the selected backup?\n\nCurrent accounts, metadata and watch state are replaced by the backup. Current database is retained as a private recovery snapshot; all sessions are invalidated. Media files and launcher settings stay unchanged. The server remains stopped.",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES{return;}
                 let result=if state.restore {
-                    gui_setup::restore_database(&state.data,&selected).map(|prior|format!("Database restored. Start the server and sign in again.\n\nPrevious database retained here:\n{}",prior.display()))
+                    gui_setup::restore_database(&state.data,&selected)
                 } else {
-                    gui_setup::backup_database(&state.data,&selected).map(|_|format!("Private backup saved:\n{}\n\nKeep it private.",selected.display()))
+                    gui_setup::backup_database(&state.data,&selected).map(|_|selected.clone())
                 };
                 match result {
-                    Ok(text)=>{state.result=true;message(hwnd,&text,MB_OK|MB_ICONINFORMATION);DestroyWindow(hwnd);},
-                    Err(e)=>{set(hwnd,DB_NOTE,"Operation did not complete. You can choose another path and retry.");message(hwnd,&e.to_string(),MB_OK|MB_ICONWARNING);}
+                    Ok(retained)=>{
+                        state.result=true;
+                        // The success outcome belongs in the actual native window,
+                        // not in a separate transient message box. Recovery path
+                        // remains selectable/copyable, and the user closes explicitly.
+                        if state.restore {
+                            set(hwnd,DB_LABEL,"Previous database recovery snapshot");
+                            set(hwnd,DB_PATH,&retained);
+                            set(hwnd,DB_NOTE,"Database restored. Start the server and sign in again. Keep the previous database private.");
+                        } else {
+                            set(hwnd,DB_NOTE,"Backup saved. Keep the database file private. No media files were changed.");
+                        }
+                        SendMessageW(get(hwnd,DB_PATH),EM_SETREADONLY,1,0);
+                        EnableWindow(get(hwnd,DB_BROWSE),0);
+                        set(hwnd,DB_ACTION,"Done");
+                        set(hwnd,DB_CANCEL,"Close");
+                        SetFocus(get(hwnd,DB_ACTION));
+                    },
+                    Err(e)=>{
+                        let detail=format!("Operation did not complete. {}\nChoose another path or retry.",e);
+                        set(hwnd,DB_NOTE,detail);
+                    }
                 }
             }}
         }),
@@ -1280,7 +1302,7 @@ fn database_dialog(parent: HWND, data: &Path, restore: bool) -> Result<bool, Str
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         wc.hbrBackground = (COLOR_WINDOW + 1) as _;
         RegisterClassW(&wc);
-        let (width, height) = (650, 285);
+        let (width, height) = (650, 318);
         let (x, y) = centered(width, height);
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME,
@@ -1322,16 +1344,20 @@ fn database_dialog(parent: HWND, data: &Path, restore: bool) -> Result<bool, Str
             40,
             0,
         );
-        label(
+        control(
             hwnd,
+            "STATIC",
             if restore {
                 "Backup file"
             } else {
                 "Destination"
             },
+            DB_LABEL,
             20,
             93,
             570,
+            25,
+            0,
         );
         edit(hwnd, DB_PATH, 20, 116, 490, 0);
         button(hwnd, "Browse…", DB_BROWSE, 520, 115, 100);
@@ -1343,7 +1369,7 @@ fn database_dialog(parent: HWND, data: &Path, restore: bool) -> Result<bool, Str
             20,
             153,
             600,
-            40,
+            75,
             0,
         );
         button(
@@ -1355,10 +1381,10 @@ fn database_dialog(parent: HWND, data: &Path, restore: bool) -> Result<bool, Str
             },
             DB_ACTION,
             356,
-            207,
+            240,
             150,
         );
-        button(hwnd, "Cancel", DB_CANCEL, 520, 207, 100);
+        button(hwnd, "Cancel", DB_CANCEL, 520, 240, 100);
         if !restore {
             let tick = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

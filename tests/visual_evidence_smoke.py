@@ -36,6 +36,9 @@ expected={
   "desktop-fast-chapter-1440":(1440,900),
   "pwa-playback-recovery-390":(390,844),
   "pwa-chapters-390":(390,844),
+  "desktop-hdr-option-1440":(1440,900),
+  "desktop-hdr-active-1440":(1440,900),
+  "pwa-hdr-option-390":(390,844),
 }
 for name,size in expected.items():
     path=folder/(name+".png")
