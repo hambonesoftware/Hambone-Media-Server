@@ -280,9 +280,13 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         # Add another folder while the server runs: it restarts and scans by itself.
         extra=root/"More films";extra.mkdir();(extra/"Second Film.mp4").write_bytes(b"\0"*64)
         command(107);picker=modal("folder dialog while running",1)
-        # The dialog fills itself in after it appears, so let it settle like a person would.
+        # Windows opens a typed folder first, then Select Folder chooses it; Wine chooses it at once.
         time.sleep(2);file_dialog_path(picker,extra)
-        try:confirm=wait_for(lambda:window(proc.pid,"#32770",lambda h:h!=picker and u.IsWindowVisible(h) and bool(u.GetDlgItem(h,2))),"add folder confirmation")
+        find_confirm=lambda:window(proc.pid,"#32770",lambda h:h!=picker and u.IsWindowVisible(h) and bool(u.GetDlgItem(h,2)))
+        try:
+            try:confirm=wait_for(find_confirm,"folder chosen",5)
+            except AssertionError:
+                click(picker,1);confirm=wait_for(find_confirm,"add folder confirmation")
         except AssertionError:
             print("Folder dialog",picker,"- open windows:\n"+describe_windows(proc.pid),flush=True);raise
         click(confirm,1)
