@@ -2,6 +2,7 @@
 import json,os,pathlib,secrets,shutil,socket,subprocess,tempfile,time,urllib.parse,urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright,expect
+from ui_nav import nav
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=pathlib.Path(os.environ.get("HAMBONE_BIN",ROOT/"target/debug/hambone-media-server"))
 FFMPEG,FFPROBE=shutil.which("ffmpeg"),shutil.which("ffprobe")
@@ -52,6 +53,7 @@ with tempfile.TemporaryDirectory(prefix="hms-hdr-browser-") as td:
                 desktop.locator("#all-link").click();expect(desktop.locator("#media")).to_have_class("library grid-library")
                 desktop.locator("#media article").filter(has=desktop.get_by_role("heading",name=title,exact=True)).get_by_role("button",name="Play",exact=True).click()
                 expect(desktop.locator("#playing-title")).to_have_text(title)
+                if desktop.locator("#playback-options").get_attribute("open") is None:desktop.locator("#playback-options>summary").click()
             def request_is_tone(r,mid):
                 return r.request.method=="GET" and r.url.startswith(base+f"/api/media/{mid}/transcode?") and urllib.parse.parse_qs(urllib.parse.urlparse(r.url).query).get("tone_map")==["true"]
             def query(r):
@@ -73,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix="hms-hdr-browser-") as td:
                 tags=json.loads(subprocess.check_output([FFPROBE,"-v","error","-select_streams","v:0","-show_entries","stream=codec_name,pix_fmt,color_range,color_transfer,color_primaries,color_space","-of","json",str(mapped)],text=True))["streams"][0]
                 assert tags=={"codec_name":"h264","pix_fmt":"yuv420p","color_range":"tv","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709"},tags
                 ff("-i",mapped,"-f","null","-")
-            login(desktop,"/");desktop.locator("#settings-link").click();desktop.locator("#scan").click()
+            login(desktop,"/");nav(desktop,"#settings-link");desktop.locator("#scan").click()
             until(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==4,"scan")
             assert desktop.request.get(base+"/api/transcode/capabilities").json()["tone_mapping_supported"] is True
             ids={i["title"]:i["id"] for i in desktop.request.get(base+"/api/media").json()["items"]}

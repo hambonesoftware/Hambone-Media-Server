@@ -14,6 +14,7 @@ import urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright, expect
 from fixture_art import artwork
+from ui_nav import nav
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 binary=pathlib.Path(os.environ.get("HAMBONE_BIN",ROOT/"target/debug/hambone-media-server"))
@@ -70,9 +71,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.get_by_role("button",name="Sign in",exact=True).click()
             page.locator("#hero").wait_for()
             page.get_by_role("heading",name="Recently added",exact=True).wait_for()
-            assert page.locator("#hero-title").inner_text()=="Fixture"
+            assert page.locator("#hero-title").text_content()=="Fixture"
             capture(page,"pwa-home-390")
-            page.locator(".shelf").filter(has=page.get_by_role("heading",name="Recently added",exact=True)).get_by_role("button",name="View all →").click()
+            page.locator(".shelf").filter(has=page.get_by_role("heading",name="Recently added",exact=True)).get_by_role("button",name="View all").click()
             page.get_by_role("heading",name="Recently added",exact=True).wait_for()
             page.locator("#kind-filter").select_option("show")
             expect(page.locator("#media article.card")).to_have_count(1)
@@ -113,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             capture(page,"pwa-detail-390")
             page.locator("#detail-add").click()
             page.locator("#close-detail").click()
-            page.get_by_role("button",name="Collections").click()
+            nav(page,"[data-view=collections]")
             page.locator("#collection-name").fill("PWA fixture collection")
             page.get_by_role("button",name="Save collection").click()
             page.get_by_text("PWA fixture collection · 1 items").wait_for()
@@ -123,7 +124,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.locator("#detail-play").click()
             video=page.locator("#video")
             until(lambda:video.evaluate("v=>v.readyState")>=1,"native metadata")
-            video.evaluate("v=>v.play()");until(lambda:video.evaluate("v=>v.currentTime")>.4,"native playback")
+            until(lambda:video.evaluate("v=>v.currentTime")>.4,"playback did not start from Play")
             video.evaluate("v=>{v.currentTime=2}");until(lambda:video.evaluate("v=>v.currentTime")>=2,"seek")
             video.evaluate("v=>v.pause()")
             page.get_by_role("button",name="Close",exact=True).click()
@@ -133,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.locator("#detail-favorite").click()
             until(lambda:"Favorited" in page.locator("#detail-favorite").inner_text(),"favorite not set")
             page.locator("#close-detail").click()
-            page.get_by_role("button",name="Favorites").click();card.wait_for()
+            nav(page,"[data-view=favorites]");card.wait_for()
             page.get_by_role("button",name="Library",exact=True).click()
             page.locator("#search").fill("");page.locator("#search").press("Enter")
             dual=page.locator("#media article.card").filter(has=page.get_by_role("heading",name="Dual Audio",exact=True));dual.get_by_role("button",name="Details Dual Audio").click();page.locator("#detail-play").click()
@@ -167,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-pwa-browser-") as td:
             page.get_by_role("button",name="Close",exact=True).click()
             cached=page.evaluate("async()=>{const all=[];for(const n of await caches.keys()){for(const r of await(await caches.open(n)).keys())all.push(new URL(r.url).pathname);}return all}")
             assert set(cached)=={"/client/","/client/app.js","/client/style.css","/client/manifest.webmanifest","/client/icon-192.png","/client/icon-512.png","/client/apple-touch-icon.png"},cached
-            page.get_by_role("button",name="Sign out").click();page.get_by_role("button",name="Sign in",exact=True).wait_for()
+            nav(page,"#logout");page.get_by_role("button",name="Sign in",exact=True).wait_for()
             assert ctx.request.get(base+"/api/media").status==401
             ctx.set_offline(True);page.reload(wait_until="domcontentloaded")
             page.get_by_role("button",name="Sign in",exact=True).wait_for()

@@ -4,6 +4,8 @@ mod config;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod theme;
+#[cfg(windows)]
 mod wizard;
 
 fn main() {

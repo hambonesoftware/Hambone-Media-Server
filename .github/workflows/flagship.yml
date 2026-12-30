@@ -84,7 +84,7 @@ jobs:
           New-Item -ItemType Directory -Path dist/docs
           Copy-Item docs/*.md -Destination dist/docs
           New-Item -ItemType Directory -Path dist/licenses
-          Copy-Item web/vendor/hls.js-LICENSE,web/vendor/Apache-2.0.txt,web/vendor/README.md -Destination dist/licenses
+          Copy-Item web/vendor/hls.js-LICENSE,web/vendor/Apache-2.0.txt,web/vendor/README.md,web/fonts/OFL-league-gothic.txt,web/fonts/OFL-libre-franklin.txt -Destination dist/licenses
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/heads/release/flagship') || inputs.release == true
         with:

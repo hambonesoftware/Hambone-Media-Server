@@ -158,6 +158,11 @@
         "path": "tests/browser_smoke.py"
       },
       {
+        "id": "first_run_browser",
+        "kind": "python",
+        "path": "tests/first_run_browser_smoke.py"
+      },
+      {
         "id": "mobile_browser",
         "kind": "python",
         "path": "tests/pwa_browser_smoke.py"
@@ -206,6 +211,7 @@
       "title": "Password-only graphical first run; native folder picker; persisted setup; auto-scan; one GUI executable and owned tray lifecycle",
       "state": "covered",
       "evidence": [
+        "first_run_browser",
         "windows_gui",
         "setup",
         "single_exe",

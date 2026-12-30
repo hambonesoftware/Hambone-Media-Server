@@ -7,6 +7,7 @@ physical phone. Requires the grouped catalog backend.
 import json,os,pathlib,secrets,shutil,socket,subprocess,tempfile,time,urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright,expect
+from ui_nav import nav
 from fixture_art import artwork
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -61,16 +62,16 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             def sign_in(page,path):
                 page.goto(base+path);page.locator("#username").fill("admin");page.locator("#password").fill(password);page.get_by_role("button",name="Sign in",exact=True).click();expect(page.locator("#dashboard")).to_be_visible()
             sign_in(desktop,"/")
-            desktop.locator("#settings-link").click();desktop.locator("#scan").click()
+            nav(desktop,"#settings-link");desktop.locator("#scan").click()
             eventually(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==(8 if required_duplicates else 6),"real music/photo scan")
             desktop.locator("#settings-close").click()
             # Group entrypoints from desktop navigation, then actual browser audio.
-            desktop.locator('[data-facet="album"]').click()
+            nav(desktop,'[data-facet="album"]')
             desktop.get_by_role("button",name="Open Fixture Album",exact=True).click()
             expect(desktop.locator("#group-title")).to_have_text("Fixture Album")
             desktop.locator("#group-play").click();expect(desktop.locator("#playing-title")).to_have_text("Alpha")
             player=desktop.locator("#player-card");video=desktop.locator("#video")
-            expect(player).to_have_class("card player audio-mode")
+            expect(player).to_have_class("player audio-mode")
             expect(desktop.locator("#audio-cover")).to_be_visible()
             eventually(desktop,lambda:video.evaluate("v=>v.readyState")>=1,"audio metadata")
             video.evaluate("v=>v.play()");eventually(desktop,lambda:video.evaluate("v=>v.currentTime")>.35,"real WAV playback")
@@ -80,11 +81,11 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             desktop.locator("#next-track").click();expect(desktop.locator("#playing-title")).to_have_text("Beta")
             desktop.locator("#prev-track").click();expect(desktop.locator("#playing-title")).to_have_text("Alpha")
             desktop.locator("#shuffle").click();expect(desktop.locator("#shuffle")).to_have_attribute("aria-pressed","true")
-            desktop.locator("#next-track").click();eventually(desktop,lambda:desktop.locator("#playing-title").inner_text() in ("Beta","Gamma"),"shuffled next")
+            desktop.locator("#next-track").click();eventually(desktop,lambda:desktop.locator("#playing-title").text_content() in ("Beta","Gamma"),"shuffled next")
             desktop.locator("#shuffle").click();expect(desktop.locator("#shuffle")).to_have_attribute("aria-pressed","false")
-            while desktop.locator("#playing-title").inner_text()!="Alpha":
-                old=desktop.locator("#playing-title").inner_text();desktop.locator("#prev-track").click()
-                eventually(desktop,lambda:desktop.locator("#playing-title").inner_text()!=old,"restore canonical order")
+            while desktop.locator("#playing-title").text_content()!="Alpha":
+                old=desktop.locator("#playing-title").text_content();desktop.locator("#prev-track").click()
+                eventually(desktop,lambda:desktop.locator("#playing-title").text_content()!=old,"restore canonical order")
             desktop.locator("#repeat-mode").select_option("all")
             for title in ("Beta","Gamma","Alpha"):
                 desktop.locator("#next-track").click();expect(desktop.locator("#playing-title")).to_have_text(title)
@@ -94,11 +95,11 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             eventually(desktop,lambda:video.evaluate("v=>v.readyState>=1&&v.currentTime<.8"),"repeat current title")
             expect(desktop.locator("#playing-title")).to_have_text("Alpha")
             desktop.locator("#close-player").click()
-            desktop.locator('[data-facet="artist"]').click()
+            nav(desktop,'[data-facet="artist"]')
             desktop.get_by_role("button",name="Open Fixture Artist",exact=True).click()
             expect(desktop.locator("#media article")).to_have_count(3)
             # Real decoded PNGs, photo queue, slideshow and explicit pause.
-            desktop.locator('[data-facet="photo_album"]').click()
+            nav(desktop,'[data-facet="photo_album"]')
             album_card=desktop.get_by_role("button",name="Open Synthetic gallery",exact=True)
             album_card.scroll_into_view_if_needed();album_art=album_card.locator("img");album_art.evaluate("i=>i.decode()")
             assert album_art.evaluate("i=>i.naturalWidth===640&&i.naturalHeight===360"),"authorized group photo thumbnail"
@@ -116,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="hms-media-browser-") as td:
             desktop.wait_for_timeout(3400);expect(desktop.locator("#playing-title")).to_have_text("Photo 2")
             desktop.locator("#close-player").click();assert desktop.locator("#queue-controls").is_hidden()
             if required_duplicates:
-                desktop.locator('[data-facet="duplicates"]').click()
+                nav(desktop,'[data-facet="duplicates"]')
                 desktop.get_by_role("button",name="Open Candidate Film",exact=True).click()
                 expect(desktop.locator("#media article")).to_have_count(2)
                 expect(desktop.locator("#group-play")).to_be_hidden()

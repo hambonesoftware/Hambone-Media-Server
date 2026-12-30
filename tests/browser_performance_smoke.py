@@ -42,6 +42,8 @@ with tempfile.TemporaryDirectory(prefix="hms-ui-timing-") as td:
                 t=time.monotonic();page.get_by_role("button",name="Sign in",exact=True).click()
                 page.get_by_role("heading",name="Recently added",exact=True).wait_for()
                 home=time.monotonic()-t
+                if mobile:page.locator("#open-search").tap()
+                else:page.keyboard.press("/")
                 page.locator("#search").fill("Fixture 127")
                 t=time.monotonic();page.locator("#search").press("Enter")
                 card=page.locator("#media article").filter(has=page.get_by_role("heading",name="Fixture 127",exact=True))

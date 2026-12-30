@@ -496,7 +496,7 @@ struct ScanEntry {
     title: String,
     size: i64,
 }
-fn collect_media(root: &Path) -> ApiResult<Vec<ScanEntry>> {
+fn collect_media(root: &Path, mut on_found: impl FnMut()) -> ApiResult<Vec<ScanEntry>> {
     let mut entries = Vec::new();
     // No recursive symlink traversal, network fetches, path submitted by HTTP, or file modifications.
     for (index, item) in WalkDir::new(root)
@@ -562,6 +562,7 @@ fn collect_media(root: &Path) -> ApiResult<Vec<ScanEntry>> {
         let size = i64::try_from(item.metadata().map_err(|_| ApiError::internal())?.len())
             .map_err(|_| ApiError::internal())?;
         entries.push(ScanEntry { rel, title, size });
+        on_found();
     }
     Ok(entries)
 }
@@ -729,6 +730,15 @@ async fn hls_player_js() -> impl IntoResponse {
         include_str!("../web/vendor/hls.light.min.js"),
     )
 }
+/// Bundled interface fonts (SIL OFL 1.1). The desktop and mobile interfaces share them.
+async fn font(AxPath(name): AxPath<String>) -> ApiResult<Response> {
+    let bytes: &'static [u8] = match name.as_str() {
+        "league-gothic.woff2" => include_bytes!("../web/fonts/league-gothic.woff2"),
+        "libre-franklin.woff2" => include_bytes!("../web/fonts/libre-franklin.woff2"),
+        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "Not found")),
+    };
+    Ok(([(header::CONTENT_TYPE, "font/woff2")], bytes).into_response())
+}
 async fn admin_css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
@@ -740,7 +750,7 @@ fn router(state: AppState) -> Router {
     router_with_security(state, security::Security::loopback())
 }
 fn router_with_security(state: AppState, policy: security::Security) -> Router {
-    Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css)).route("/hls.js",get(hls_player_js))
+    Router::new().route("/",get(admin_page)).route("/app.js",get(admin_js)).route("/style.css",get(admin_css)).route("/hls.js",get(hls_player_js)).route("/fonts/{name}",get(font))
         .route("/client",get(client_assets::redirect)).route("/client/",get(client_assets::index)).route("/client/{file}",get(client_assets::asset))
          .route("/api/health",get(||async{
             let mut info=serde_json::json!({"name":"Hambone Media Server","version":env!("CARGO_PKG_VERSION"),"api":1});

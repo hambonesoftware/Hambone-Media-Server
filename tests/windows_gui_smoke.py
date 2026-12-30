@@ -119,6 +119,26 @@ def native_capture(hwnd,name):
     assert shot.width>=400 and shot.height>=240
     shot.save(out/(name+".png"))
 
+def describe_windows(pid):
+    """Every visible window of the process with its text, to explain a failure."""
+    lines=[]
+    def label(hwnd):
+        name=C.create_unicode_buffer(80);u.GetClassNameW(hwnd,name,len(name))
+        value=C.create_unicode_buffer(400);result=C.c_size_t();u.SendMessageTimeoutW(hwnd,0x000D,len(value),C.addressof(value),SMTO_ABORTIFHUNG,1000,C.byref(result))
+        return f"{name.value} id={u.GetDlgCtrlID(hwnd)} enabled={bool(u.IsWindowEnabled(hwnd))} {value.value!r}"
+    @ENUM
+    def child(hwnd,_):
+        if u.IsWindowVisible(hwnd):lines.append("    "+label(hwnd))
+        return True
+    @ENUM
+    def top(hwnd,_):
+        owner=W.DWORD();u.GetWindowThreadProcessId(hwnd,C.byref(owner))
+        if owner.value==pid and u.IsWindowVisible(hwnd):
+            lines.append(f"  {hwnd} "+label(hwnd));u.EnumChildWindows(hwnd,child,0)
+        return True
+    u.EnumWindows(top,0)
+    return "\n".join(lines) or "  (none)"
+
 def click(dialog, ident):
     child=u.GetDlgItem(dialog,ident)
     assert child, f"Missing native button {ident}"
@@ -136,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         own_listener=True
     except OSError:
         occupied.close();own_listener=False
-    env={**os.environ,"LOCALAPPDATA":str(appdata)}
+    env={**os.environ,"LOCALAPPDATA":str(appdata),"HAMBONE_NO_BROWSER":"1"}
     proc=subprocess.Popen([str(binary)],env=env)
     def wait_for(fn,desc,seconds=40):
         deadline=time.monotonic()+seconds
@@ -168,7 +188,14 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         native_capture(dlg,"native-advanced-settings")
         click(dlg,27)
         wait_for(lambda:not u.IsWindowVisible(u.GetDlgItem(dlg,12)),"advanced controls collapsed")
-        p1=set_text(dlg,13,password);p2=set_text(dlg,14,password)
+        # A mistake is explained, and nothing already typed is lost.
+        set_text(dlg,10,str(root/"missing"));p1=set_text(dlg,13,password);p2=set_text(dlg,14,password)
+        click(dlg,25)
+        problem=wait_for(lambda:(lambda h:h if h and u.IsWindowVisible(h) else None)(window(proc.pid,"#32770")),"missing folder explained")
+        assert u.PostMessageW(problem,WM_CLOSE,0,0)
+        wait_for(lambda:window(proc.pid,"#32770") is None,"missing folder message closed")
+        assert u.IsWindowVisible(dlg) and not (data/"launcher.json").exists()
+        set_text(dlg,10,str(media))
         assert u.GetWindowLongW(p1,GWL_STYLE)&ES_PASSWORD
         assert u.GetWindowLongW(p2,GWL_STYLE)&ES_PASSWORD
         click(dlg,25)
@@ -198,6 +225,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         req=urllib.request.Request(origin+"/api/auth/login",data=json.dumps({"username":"admin","password":password}).encode(),
                                    headers={"Origin":origin,"Content-Type":"application/json"},method="POST")
         with auth.open(req,timeout=10) as r:assert r.status==200
+        # Setup alone starts the first scan; nobody has to find a scan button.
+        def scanned():
+            with auth.open(origin+"/api/admin/scan/status",timeout=10) as r:return json.load(r)["last_finished"] is not None
+        wait_for(scanned,"automatic first scan")
         with auth.open(origin+"/client/",timeout=10) as r:assert r.status==200 and b"Hambone Media" in r.read()
         # The visible service is precisely the same executable. No external server
         # file was staged into this disposable data directory.
@@ -245,6 +276,25 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
                         winreg.DeleteValue(k,runname)
         else:
             print("SKIP: actual startup registry toggle requires a disposable Windows profile")
+
+        # Add another folder while the server runs: it restarts and scans by itself.
+        extra=root/"More films";extra.mkdir();(extra/"Second Film.mp4").write_bytes(b"\0"*64)
+        command(107);picker=modal("folder dialog while running",1)
+        # Windows opens a typed folder first, then Select Folder chooses it; Wine chooses it at once.
+        time.sleep(2);file_dialog_path(picker,extra)
+        find_confirm=lambda:window(proc.pid,"#32770",lambda h:h!=picker and u.IsWindowVisible(h) and bool(u.GetDlgItem(h,2)))
+        try:
+            try:confirm=wait_for(find_confirm,"folder chosen",5)
+            except AssertionError:
+                click(picker,1);confirm=wait_for(find_confirm,"add folder confirmation")
+        except AssertionError:
+            print("Folder dialog",picker,"- open windows:\n"+describe_windows(proc.pid),flush=True);raise
+        click(confirm,1)
+        def added():
+            code,body=request("/api/libraries")
+            return code==200 and "More films" in [x["name"] for x in json.loads(body)]
+        wait_for(added,"folder added and server restarted")
+        wait_for(lambda:json.loads(request("/api/media")[1])["total"]==1,"added folder scanned")
 
         # Backup from the actual stopped tray, then change the active catalogue
         # through the actual server before restoring the prior snapshot.

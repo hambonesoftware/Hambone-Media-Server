@@ -7,14 +7,14 @@ trusted HTTPS server so login sessions and media stay private.
 
 1. Start HMS.exe on the PC, confirm/browse your media folder, and choose a
    password. Safe defaults (admin username, automatic first scan, local mode)
-   are prefilled; Advanced settings are optional. If upgrading, first exit the previous tray
+   are prefilled; **More options** are optional. If upgrading, first exit the previous tray
    and back up its local database.
 2. Find the Hambone tray icon. Stop the server, choose **Settings**, and
-   enable private HTTPS. Choose your PC's private IPv4 address from the
+   turn on **Watch on your phone and other devices at home**. Choose your PC's private IPv4 address from the
    suggested local addresses (or enter it) and choose a free port (8443 is a useful example). The PC and iPhone should be on the
    same trusted home Wi-Fi/network. If you need the PC's IP, open Windows
    Settings → Network & internet → connection properties → IPv4 address.
-3. Save & start. HMS can create a private local CA and server certificate
+3. Choose **Save and start**. HMS can create a private local CA and server certificate
    for the specified IP. It does not change the firewall, router, or any
    trust store. If asked, allow HTTPS only on your trusted private network.
    Do not enable public access or router forwarding.
