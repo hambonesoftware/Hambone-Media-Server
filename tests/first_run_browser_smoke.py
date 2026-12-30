@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
         else:raise RuntimeError("server did not start")
         with sync_playwright() as pw:
             browser=pw.chromium.launch(executable_path=browser_path,headless=True,args=["--no-sandbox"])
-            page=browser.new_page(viewport={"width":1440,"height":900});errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
+            page=browser.new_context(viewport={"width":1440,"height":900}).new_page();errors=[];page.on("pageerror",lambda e:errors.append(str(e)))
             # The setup window opens this address after creating the account.
             page.goto(url+"/#welcome")
             expect(page.locator("#login-title")).to_have_text("Your cinema is ready.")
@@ -52,6 +52,15 @@ with tempfile.TemporaryDirectory() as tmp:
             expect(title).to_have_text("No media found")
             expect(page.locator("#first-scan-help")).to_contain_text("Add library folder")
             capture(page,"first-run-empty-1440")
+
+            # The phone app offers an administrator the same single action.
+            phone=page.context.new_page();phone.set_viewport_size({"width":390,"height":844});phone.on("pageerror",lambda e:errors.append(str(e)))
+            phone.goto(url+"/client/");found=phone.locator("#first-scan-title")
+            expect(found).to_have_text("No media found")
+            phone.get_by_role("button",name="Scan again").click()
+            expect(found).to_have_text("No media found")
+            assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            capture(phone,"first-run-phone-390");phone.close()
 
             # A scan the server began by itself is joined and shown live (its progress is simulated here).
             polls=[]
