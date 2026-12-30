@@ -32,8 +32,8 @@ use windows_sys::Win32::{
     },
     UI::{
         Shell::{
-            ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-            NIM_MODIFY, NOTIFYICONDATAW,
+            ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+            NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         },
         WindowsAndMessaging::*,
     },
@@ -180,11 +180,11 @@ fn create_icon() -> (HICON, bool) {
                 || (x >= 8 && x <= 14 && y >= 14 && y <= 17);
             let is_play = (21..=28).contains(&x) && y.abs_diff(16) <= 28 - x;
             let (b, g, r) = if is_h {
-                (234, 229, 225)
+                (231, 239, 244)
             } else if is_play {
-                (70, 213, 252)
+                (101, 173, 233)
             } else {
-                (36, 22, 13)
+                (9, 9, 10)
             };
             let i = (y * 32 + x) * 4;
             bgra[i..i + 4].copy_from_slice(&[b, g, r, 255]);
@@ -279,6 +279,11 @@ enum Phase {
     Stopping,
     Failed,
 }
+struct NewLibrary {
+    name: String,
+    kind: &'static str,
+    root: PathBuf,
+}
 struct Controller {
     server: PathBuf,
     port: u16,
@@ -297,6 +302,10 @@ struct Controller {
     exit_requested: bool,
     fail_after_stop: bool,
     forced_stop: bool,
+    /// Open the dashboard once, when the first setup's server is ready.
+    welcome: bool,
+    /// Folder waiting for the server to stop before it can be added.
+    new_library: Option<NewLibrary>,
     icon: HICON,
     own_icon: bool,
     taskbar_created: u32,
@@ -334,6 +343,8 @@ impl Controller {
             exit_requested: false,
             fail_after_stop: false,
             forced_stop: false,
+            welcome: false,
+            new_library: None,
             icon,
             own_icon,
             taskbar_created,
@@ -381,10 +392,12 @@ impl Controller {
         if self.child.is_some() {
             return;
         }
+        let first_run = !self.settings.is_file();
         self.update(hwnd, Phase::Setup, "Configure server");
         match crate::wizard::show(hwnd, &self.data) {
             Ok(true) => {
                 self.update(hwnd, Phase::Stopped, "Settings saved");
+                self.welcome = first_run;
                 self.start(hwnd, false);
                 if self.root_ca.is_some() {
                     let _ = crate::wizard::network_info(hwnd, &self.data);
@@ -623,10 +636,15 @@ impl Controller {
                     self.fail_after_stop = false;
                     self.fail(hwnd, "Server startup timed out; inspect local server log.");
                 }
-                Phase::Stopping if self.forced_stop => {
-                    self.update(hwnd, Phase::Stopped, "Stopped (forced)")
+                Phase::Stopping => {
+                    let status = if self.forced_stop {
+                        "Stopped (forced)"
+                    } else {
+                        "Stopped"
+                    };
+                    self.update(hwnd, Phase::Stopped, status);
+                    self.finish_library(hwnd);
                 }
-                Phase::Stopping => self.update(hwnd, Phase::Stopped, "Stopped"),
                 _ => self.fail(
                     hwnd,
                     format!("Server exited ({result}); inspect local log."),
@@ -640,6 +658,12 @@ impl Controller {
                 self.deadline = None;
                 self.last_health = now;
                 self.update(hwnd, Phase::Running, format!("Running at {}", self.url));
+                // Automated GUI tests keep the desktop clear of a browser window.
+                if std::mem::take(&mut self.welcome)
+                    && std::env::var_os("HAMBONE_NO_BROWSER").is_none()
+                {
+                    self.browse(hwnd, &format!("{}#welcome", self.url));
+                }
             }
             Phase::Starting if self.deadline.is_some_and(|d| now >= d) => {
                 self.fail_after_stop = true;
@@ -688,6 +712,7 @@ impl Controller {
                         Phase::Stopped,
                         "Managed job closed after stop timeout",
                     );
+                    self.finish_library(hwnd);
                 }
             }
             _ => {}
@@ -702,8 +727,11 @@ impl Controller {
             );
             return;
         }
+        self.browse(hwnd, &self.url);
+    }
+    fn browse(&self, hwnd: HWND, url: &str) {
         let verb = wide("open");
-        let url = wide(&self.url);
+        let url = wide(url);
         let result = unsafe {
             ShellExecuteW(
                 hwnd,
@@ -743,6 +771,62 @@ impl Controller {
             message(hwnd, &e, MB_OK | MB_ICONWARNING);
         }
     }
+    fn can_add_library(&self) -> bool {
+        matches!(self.phase, Phase::Running | Phase::Stopped | Phase::Failed)
+            && self.settings.is_file()
+            && !self.exit_requested
+    }
+    /// Add the folder chosen earlier, then start the server, which scans it.
+    fn finish_library(&mut self, hwnd: HWND) {
+        let Some(NewLibrary { name, kind, root }) = self.new_library.take() else {
+            return;
+        };
+        let added = hambone_media_server::gui_setup::add_library(&self.data, &name, kind, &root);
+        self.start(hwnd, false);
+        match added {
+            Ok(()) => {
+                let scans = hambone_media_server::gui_setup::read_settings(&self.data)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| s.scan_interval > 0);
+                self.notify(
+                    hwnd,
+                    &format!("{name} added"),
+                    if scans {
+                        "Hambone is scanning the folder now."
+                    } else {
+                        "Automatic scanning is off. Choose Scan library in the dashboard settings."
+                    },
+                );
+            }
+            Err(e) => {
+                message(
+                    hwnd,
+                    &format!("That folder was not added.\n\n{e}"),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
+    }
+    fn notify(&self, hwnd: HWND, title: &str, text: &str) {
+        if !self.added {
+            return;
+        }
+        let mut n = self.nid(hwnd);
+        n.uFlags |= NIF_INFO;
+        let title: String = title.chars().take(40).collect();
+        for (target, value) in [
+            (n.szInfoTitle.as_mut_slice(), title.as_str()),
+            (n.szInfo.as_mut_slice(), text),
+        ] {
+            let value = wide(value);
+            let len = value.len().saturating_sub(1).min(target.len() - 1);
+            target[..len].copy_from_slice(&value[..len]);
+        }
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &n);
+        }
+    }
     fn action(&mut self, hwnd: HWND, command: usize) {
         // Both the tray menu and WM_COMMAND use the same action/eligibility checks.
         let stopped = self.child.is_none() && !self.exit_requested;
@@ -756,7 +840,7 @@ impl Controller {
             }
             ID_LIBRARY | ID_LIBRARY_MOVIES | ID_LIBRARY_TV | ID_LIBRARY_MUSIC
             | ID_LIBRARY_PHOTOS | ID_LIBRARY_HOME
-                if stopped && self.settings.is_file() =>
+                if self.can_add_library() =>
             {
                 let kind = match command {
                     ID_LIBRARY_MOVIES => "movies",
@@ -766,8 +850,20 @@ impl Controller {
                     ID_LIBRARY_HOME => "home",
                     _ => "mixed",
                 };
-                if let Err(e) = crate::wizard::add_library(hwnd, &self.data, kind) {
-                    message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                match crate::wizard::choose_library(hwnd, kind) {
+                    Ok(Some((name, root))) => {
+                        self.new_library = Some(NewLibrary { name, kind, root });
+                        // Folders are only added while the server is stopped; tick() continues.
+                        if self.child.is_some() {
+                            self.stop(hwnd);
+                        } else {
+                            self.finish_library(hwnd);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        message(hwnd, &e, MB_OK | MB_ICONWARNING);
+                    }
                 }
             }
             ID_BACKUP if stopped && self.settings.is_file() => {
@@ -827,10 +923,10 @@ impl Controller {
             "Mobile access / copy details",
             self.settings.is_file(),
         );
-        let can_add = self.child.is_none() && self.settings.is_file() && !self.exit_requested;
+        let can_add = self.can_add_library();
         let library_menu = unsafe { CreatePopupMenu() };
         if library_menu.is_null() {
-            append(menu, ID_LIBRARY, "Add mixed library folder…", can_add);
+            append(menu, ID_LIBRARY, "Add library folder…", can_add);
         } else {
             for (id, label) in [
                 (ID_LIBRARY, "Mixed media (recommended)"),
@@ -847,7 +943,7 @@ impl Controller {
                     menu,
                     MF_POPUP | if can_add { MF_ENABLED } else { MF_GRAYED },
                     library_menu as usize,
-                    wide("Add library folder… (stopped)").as_ptr(),
+                    wide("Add library folder").as_ptr(),
                 );
             }
         }

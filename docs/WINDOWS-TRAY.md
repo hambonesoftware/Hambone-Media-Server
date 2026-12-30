@@ -6,22 +6,25 @@ mobile web client. Extract it from the release ZIP and keep the documentation
 for reference. There is no second visible executable, command prompt, or
 PowerShell script for normal use.
 
-First-run Settings is a native Windows form with only the basic fields
-shown. Confirm the suggested Videos folder or use Browse to select your
-media directory. Enter and confirm a local password. The default account is
-admin, CPU encoding, port 8096 and automatic scans every 15 minutes, including
-an initial scan. Paired local conversion tools are detected if available;
-expand Advanced settings to review, clear or pick tools and change the
-username, encoder, port or scan interval. Save & start launches the server
-in the background. Private HTTPS is optional and off by default.
+First-run setup is a native Windows window with two steps: the folder that
+holds your media (your Videos folder is suggested; Browse opens the standard
+Windows folder dialog) and a password for the **admin** account. **Save and
+scan** starts the server, starts the first scan and opens your browser at the
+sign-in page. If something needs fixing, the window says what and returns to
+that field without clearing the rest.
+
+**More options** holds the username, port, scan interval (15 minutes by
+default), FFmpeg tools and encoder, and private HTTPS for phones, which is off
+by default. Installed FFmpeg tools are detected when available. The window
+follows Windows high-contrast themes.
 The password is masked and is passed directly to the in-process local account
 creation code, never in a process argument or launcher settings. Existing
 local admins and media database are preserved. To upgrade, stop and exit
 the prior server, back up the database, and replace the executable.
 
-The teal H/play icon appears near the Windows clock (check hidden icons).
+The black and amber H/play icon appears near the Windows clock (check hidden icons).
 Right-click for Open Dashboard, Settings, Mobile access / copy details,
-Start Server, Stop Server, Status and Exit. Stop before changing settings. The stopped-only Add library folder and Backup database actions use native folder/file pickers; backups never overwrite an existing file. Add library uses the chosen folder name and mixed media type. Database restore into a new directory remains an advanced recovery procedure, not an in-place GUI overwrite.
+Start Server, Stop Server, Status and Exit. Stop before changing settings or backing up; backups never overwrite an existing file. Add library folder works at any time: it uses the chosen folder name and media type, restarts the server and scans the folder. Database restore into a new directory remains an advanced recovery procedure, not an in-place GUI overwrite.
 Double-click the tray icon to open the dashboard. The web dashboard is also
 a GUI for media browsing/playback, scanning, local accounts, parental access,
 metadata, favorites, collections and sessions.

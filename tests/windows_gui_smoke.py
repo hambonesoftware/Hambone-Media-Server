@@ -136,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         own_listener=True
     except OSError:
         occupied.close();own_listener=False
-    env={**os.environ,"LOCALAPPDATA":str(appdata)}
+    env={**os.environ,"LOCALAPPDATA":str(appdata),"HAMBONE_NO_BROWSER":"1"}
     proc=subprocess.Popen([str(binary)],env=env)
     def wait_for(fn,desc,seconds=40):
         deadline=time.monotonic()+seconds
@@ -168,7 +168,14 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         native_capture(dlg,"native-advanced-settings")
         click(dlg,27)
         wait_for(lambda:not u.IsWindowVisible(u.GetDlgItem(dlg,12)),"advanced controls collapsed")
-        p1=set_text(dlg,13,password);p2=set_text(dlg,14,password)
+        # A mistake is explained, and nothing already typed is lost.
+        set_text(dlg,10,str(root/"missing"));p1=set_text(dlg,13,password);p2=set_text(dlg,14,password)
+        click(dlg,25)
+        problem=wait_for(lambda:(lambda h:h if h and u.IsWindowVisible(h) else None)(window(proc.pid,"#32770")),"missing folder explained")
+        assert u.PostMessageW(problem,WM_CLOSE,0,0)
+        wait_for(lambda:window(proc.pid,"#32770") is None,"missing folder message closed")
+        assert u.IsWindowVisible(dlg) and not (data/"launcher.json").exists()
+        set_text(dlg,10,str(media))
         assert u.GetWindowLongW(p1,GWL_STYLE)&ES_PASSWORD
         assert u.GetWindowLongW(p2,GWL_STYLE)&ES_PASSWORD
         click(dlg,25)
@@ -198,6 +205,10 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         req=urllib.request.Request(origin+"/api/auth/login",data=json.dumps({"username":"admin","password":password}).encode(),
                                    headers={"Origin":origin,"Content-Type":"application/json"},method="POST")
         with auth.open(req,timeout=10) as r:assert r.status==200
+        # Setup alone starts the first scan; nobody has to find a scan button.
+        def scanned():
+            with auth.open(origin+"/api/admin/scan/status",timeout=10) as r:return json.load(r)["last_finished"] is not None
+        wait_for(scanned,"automatic first scan")
         with auth.open(origin+"/client/",timeout=10) as r:assert r.status==200 and b"Hambone Media" in r.read()
         # The visible service is precisely the same executable. No external server
         # file was staged into this disposable data directory.
@@ -245,6 +256,17 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
                         winreg.DeleteValue(k,runname)
         else:
             print("SKIP: actual startup registry toggle requires a disposable Windows profile")
+
+        # Add another folder while the server runs: it restarts and scans by itself.
+        extra=root/"More films";extra.mkdir();(extra/"Second Film.mp4").write_bytes(b"\0"*64)
+        command(107);picker=modal("folder dialog while running",1)
+        file_dialog_path(picker,extra)
+        click(wait_for(lambda:window(proc.pid,"#32770",lambda h:h!=picker and u.IsWindowVisible(h) and bool(u.GetDlgItem(h,2))),"add folder confirmation"),1)
+        def added():
+            code,body=request("/api/libraries")
+            return code==200 and "More films" in [x["name"] for x in json.loads(body)]
+        wait_for(added,"folder added and server restarted")
+        wait_for(lambda:json.loads(request("/api/media")[1])["total"]==1,"added folder scanned")
 
         # Backup from the actual stopped tray, then change the active catalogue
         # through the actual server before restoring the prior snapshot.

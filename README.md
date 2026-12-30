@@ -16,14 +16,13 @@ an intermediate staging artifact.
 1. Extract the final **HMS-flagship-windows-x64** archive into a permanent
    folder you own. Double-click **HMS.exe**. It contains the native tray,
    Rust server, desktop dashboard and private mobile client.
-2. In the first-run window, confirm or browse to your main media folder.
-   Create a local administrator password (12+ bytes). The username defaults
-   to **admin**; default local port, CPU encoder, and 15-minute automatic
-   scan are preselected. Standard Videos and trusted installed FFmpeg tools
-   are suggested when found. Choose **Save & start**.
-3. Right-click the Hambone icon near the Windows clock (including hidden
-   icons) and choose **Open Dashboard**. Your library begins indexing
-   automatically. Sign in with your local account.
+2. The setup window asks two questions: **where your media is**, and **a
+   password** for your sign-in (at least 12 characters). Your Videos folder is
+   suggested. The username is **admin**, and everything else has a sensible
+   default under **More options**. Choose **Save and scan**.
+3. Your browser opens when the server is ready. Sign in, and your library
+   fills in while Hambone scans. If nothing is found, the page says where it
+   looked and how to choose another folder.
 
 The default server is **local-only**. No automatic firewall, router,
 trust-store or external account changes are made. If the chosen loopback port
@@ -33,8 +32,9 @@ is busy, HMS finds a free port without stopping the other service.
 
 - **Settings…** while stopped: primary folder, optional FFmpeg/FFprobe paths,
   encoder, private LAN/overlay HTTPS, port and scan interval.
-- **Add library folder…** while stopped: choose Mixed (default), Movies, TV,
-  Music, Photos or Home videos, browse to a non-overlapping folder and confirm.
+- **Add library folder**, at any time: choose Mixed (default), Movies, TV,
+  Music, Photos or Home videos, pick a non-overlapping folder and confirm.
+  Hambone restarts the server and scans the folder for you.
 - **Start / Stop / Status**: the tray owns and controls only its own server
   process and conversion children.
 - **Back up database… / Restore backup…** while stopped: choose an existing
