@@ -14,6 +14,7 @@ import time
 import urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright, expect
+from ui_nav import nav
 from fixture_art import artwork
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -103,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             page.locator("#password").fill(password)
             page.get_by_role("button", name="Sign in").click()
             page.get_by_role("heading",name="Your library",exact=True).wait_for()
-            page.locator("#settings-link").click()
+            nav(page,"#settings-link")
             page.get_by_role("button", name="Scan library").click()
             page.get_by_role("button", name="Scan library").wait_for()
             page.locator("#settings-close").click()
@@ -120,9 +121,9 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                 capture(page,f"desktop-home-{width}")
                 if width==1440:assert page.locator(".shelf-row").first.bounding_box()["y"]<800
                 if width>=768:
-                    overflow=page.locator(".sidebar .side-link").evaluate_all("buttons => buttons.filter(b=>b.getClientRects().length&&b.scrollWidth>b.clientWidth+2).map(b=>b.innerText)")
-                    assert not overflow,("clipped sidebar labels",width,overflow)
-                    assert page.locator(".sidebar [aria-current=page]").count()==1
+                    overflow=page.locator(".site-nav>button,.site-nav summary").evaluate_all("buttons => buttons.filter(b=>b.getClientRects().length&&b.scrollWidth>b.clientWidth+2).map(b=>b.innerText)")
+                    assert not overflow,("clipped navigation labels",width,overflow)
+                    assert page.locator(".site-nav [aria-current=page]").count()==1
             page.set_viewport_size({"width":1440,"height":900})
             page.keyboard.press("/")
             expect(page.locator("#search")).to_be_focused()
@@ -149,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                     assert groups["total"]>0,(facet,groups)
                     match=next((g for g in groups["items"] if "Zed" in g["title"] or facet=="genre" and g["title"]=="Adventure"),None)
                     assert match is not None,(facet,groups)
-                    page.locator(f'[data-facet="{facet}"]').click()
+                    nav(page,f'[data-facet="{facet}"]')
                     page.get_by_role("button",name="Open "+match["title"],exact=True).click()
                     expect(page.locator("#group-title")).to_have_text(match["title"])
                     expect(page.locator("#media article")).to_have_count(expected)
@@ -178,7 +179,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             expect(detail.get_by_role("button",name="✓ In selection")).to_be_disabled()
             page.keyboard.press("Escape")
             expect(detail).to_be_hidden()
-            page.locator("#collections-link").click()
+            nav(page,"#collections-link")
             page.locator("#collection-name").fill("Fixture collection")
             page.get_by_role("button",name="Save collection").click()
             expect(page.locator("#collection-list")).to_contain_text("Fixture collection · 1 items")
@@ -216,10 +217,18 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             until(lambda: video.evaluate("v => v.readyState") >= 1, "video metadata did not load")
             assert subtitle_source_states and all(src is None for src in subtitle_source_states),subtitle_source_states
             assert video.locator("track").count()>=1
-            assert page.locator("#now-playing").is_visible()
             assert page.locator("#playback-options").get_attribute("open") is None
-            video.evaluate("v => v.play()")
-            until(lambda: video.evaluate("v => v.currentTime") > .4, "video did not advance")
+            # Pressing Play must start the film, in a player that fills the window.
+            until(lambda: video.evaluate("v => !v.paused && v.currentTime > .4"), "Play did not start the video")
+            assert page.locator("#player-card").bounding_box()=={"x":0,"y":0,"width":1440,"height":900}
+            capture(page,"desktop-player-1440")
+            page.keyboard.press("Escape")
+            expect(page.locator("#player-card")).to_have_class("player docked")
+            until(lambda: not video.evaluate("v => v.paused"), "docking stopped the video")
+            page.locator("#home-link").click();page.locator("#spotlight").wait_for()
+            expect(page.locator("#player-card")).to_be_visible()
+            page.get_by_role("button",name="Expand",exact=True).click()
+            expect(page.locator("#player-card")).to_have_class("player")
             video.evaluate("v => {v.currentTime=2.0}")
             until(lambda: video.evaluate("v => v.currentTime") >= 2, "seek did not advance")
             video.evaluate("v => v.pause()")
@@ -245,6 +254,8 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             expect(page.locator("#media")).to_have_class("library grid-library")
             dual_card=page.locator("#media article").filter(has=page.get_by_role("heading",name="Dual audio source",exact=True))
             dual_card.get_by_role("button",name="Play",exact=True).click()
+            page.locator("#audio-stream-label").wait_for(state="attached")
+            page.locator("#playback-options>summary").click()
             page.locator("#audio-stream-label").wait_for()
             # Dual-track native playback regression: after subtitle discovery completes,
             # this Chromium/VP8/Vorbis fixture should advance without a second load().
@@ -298,7 +309,7 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
                 capture(page,"desktop-fast-stream-1440")
                 page.get_by_role("button",name="Stop adaptive stream").click()
             page.get_by_role("button",name="Close player").click()
-            page.locator("#settings-link").click()
+            nav(page,"#settings-link")
             page.locator("#admin-panel summary").click()
             page.locator("#new-username").fill("viewer")
             viewer_password=secrets.token_urlsafe(20)
@@ -309,15 +320,15 @@ with tempfile.TemporaryDirectory(prefix="hambone-smoke-") as td:
             viewer.goto(url)
             viewer.locator("#username").fill("viewer");viewer.locator("#password").fill(viewer_password)
             viewer.get_by_role("button",name="Sign in").click()
-            viewer.locator("#settings-link").click()
+            nav(viewer,"#settings-link")
             expect(viewer.locator("#admin-panel")).to_be_hidden()
             expect(viewer.locator("#scan")).to_be_hidden()
             assert viewer.request.get(url+"/api/admin/users").status==403
             assert viewer.request.get(url+"/api/media").json()["total"]==0
-            viewer.get_by_role("button",name="Sign out").click();viewer.close()
+            nav(viewer,"#logout");viewer.close()
             page.set_viewport_size({"width":1440,"height":900});fit(page)
             capture(page,"desktop-settings-1440")
-            page.get_by_role("button", name="Sign out").click()
+            nav(page,"#logout")
             page.get_by_role("heading", name="Welcome back.").wait_for()
             assert page.request.get(url+"/api/media").status == 401
             assert not errors,errors

@@ -15,7 +15,7 @@ Avoid logging tokens and private data.
 | POST | /api/auth/logout | User | 204; revoke token |
 | GET | /api/auth/sessions | User | only own device session IDs, device label, created_at,last_seen,expires_at,current; no token hashes |
 | DELETE | /api/auth/sessions/{id} | Owner | revoke one own session |
-| GET | /api/admin/scan/status | Admin | running, last_started, last_finished, last_count, last_error |
+| GET | /api/admin/scan/status | Admin | running, found (files seen so far), last_started, last_finished, last_count, last_error |
 | GET | /api/media/{id}/subtitles | Authorized user | available local caption track IDs/labels/languages |
 | GET | /api/media/{id}/subtitles/{track_id} | Authorized user | sanitized WebVTT; optional start_ms offset |
 | GET | /api/media/{id}/embedded-subtitles | Authorized user | configured FFmpeg/FFprobe text track list |

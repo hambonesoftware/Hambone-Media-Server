@@ -18,6 +18,7 @@ import time
 import urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright, expect
+from ui_nav import nav
 from fixture_art import artwork
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
@@ -92,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             def all_media(pg):
                 pg.locator("#all-link").click();expect(pg.locator("#media")).to_have_class("library grid-library")
             login(page,"admin",admin_pw)
-            page.locator("#settings-link").click();page.locator("#scan").click()
+            nav(page,"#settings-link");page.locator("#scan").click()
             eventually(page,lambda:page.request.get(base+"/api/media").json()["total"]==2,"scan")
             page.locator("#settings-close").click();all_media(page)
             family_id=next(x["id"] for x in page.request.get(base+"/api/media").json()["items"] if x["title"]=="Family Film")
@@ -113,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             for title in ("Family Film","Adult Film"):
                 card(page,title).get_by_role("button",name="Details for "+title).click()
                 detail.get_by_role("button",name="Add to collection").click();detail.get_by_role("button",name="Close details").click()
-            page.locator("#collections-link").click();page.locator("#collection-name").fill("Family fixture queue")
+            nav(page,"#collections-link");page.locator("#collection-name").fill("Family fixture queue")
             page.locator("#collection-selection .selection-row").last.get_by_role("button",name="Move up").click()
             page.get_by_role("button",name="Save collection").click()
             row=page.locator("#collection-list .account").filter(has_text="Family fixture queue")
@@ -139,12 +140,12 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             eventually(page,lambda:video.evaluate("v=>v.readyState")>=1,"720p conversion metadata",30)
             video.evaluate("v=>v.play()");eventually(page,lambda:video.evaluate("v=>v.currentTime")>.2,"720p conversion playback",30)
             page.locator("#close-player").click()
-            page.locator("#collections-link").click();row.get_by_role("button",name="Delete").click()
+            nav(page,"#collections-link");row.get_by_role("button",name="Delete").click()
             expect(row).to_have_count(0)
             assert page.request.get(base+"/api/collections").json()==[]
             # Administrator opts into provider via fixture, sees ambiguity, then stops a
             # pending batch. The browser never receives the fixture credential back.
-            page.locator("#settings-link").click() if page.locator("#settings-panel").is_hidden() else None
+            nav(page,"#settings-link") if page.locator("#settings-panel").is_hidden() else None
             if page.locator("#admin-panel").get_attribute("open") is None:page.locator("#admin-panel summary").click()
             expect(page.locator("#provider-panel")).to_be_visible()
             if "encoder_active" in page.request.get(base+"/api/admin/diagnostics").json():
@@ -170,7 +171,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             expect(detail.get_by_text("Fixture Two (2024)",exact=True)).to_be_visible()
             detail.locator(".account").filter(has_text="Fixture Two").get_by_role("button",name="Approve this match").click()
             expect(detail).to_be_hidden();assert match_requests==[{"tmdb_id":102}]
-            page.locator("#settings-link").click();page.get_by_role("button",name="Disable provider").click()
+            nav(page,"#settings-link");page.get_by_role("button",name="Disable provider").click()
             expect(page.locator("#provider-state")).to_have_text("Metadata provider disabled.")
             assert provider_payloads[-1]=={"enabled":False}
             # Real account creation and restriction. No token or provider fixture is
@@ -188,7 +189,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             expect(ungranted.locator("#media article")).to_have_count(0)
             assert ungranted.request.get(base+"/api/media").json()["total"]==0
             assert ungranted.request.get(base+f"/api/media/{family_id}/stream").status in (403,404)
-            ungranted.get_by_role("button",name="Sign out",exact=True).click();expect(ungranted.locator("#login")).to_be_visible()
+            nav(ungranted,"#logout");expect(ungranted.locator("#login")).to_be_visible()
             assert ungranted.request.get(base+"/api/auth/me").status==401
             ungranted.close()
             # Explicitly selected adult viewer is unrestricted; administrator fields are omitted.
@@ -198,7 +199,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             assert adult_create.value.post_data_json["restricted"] is False
             expect(page.locator("#accounts .account").filter(has_text="adult-viewer")).to_be_visible()
             adult=browser.new_page();login(adult,"adult-viewer",adult_pw);all_media(adult)
-            expect(card(adult,"Family Film")).to_be_visible();expect(card(adult,"Adult Film")).to_be_visible();adult.get_by_role("button",name="Sign out",exact=True).click();expect(adult.locator("#login")).to_be_visible();adult.close()
+            expect(card(adult,"Family Film")).to_be_visible();expect(card(adult,"Adult Film")).to_be_visible();nav(adult,"#logout");expect(adult.locator("#login")).to_be_visible();adult.close()
             expect(page.locator("#viewer-restricted")).to_be_checked()
             page.locator("#new-username").fill("second-admin");page.locator("#new-password").fill(second_admin_pw);page.locator("#new-admin").check()
             expect(page.locator("#new-viewer-scope")).to_be_hidden()
@@ -225,7 +226,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             card(viewer,"Family Film").get_by_role("button",name="Details for Family Film").tap()
             expect(viewer.locator("#media-detail")).to_contain_text("Family Film")
             viewer.locator("#detail-x").tap()
-            viewer.locator("#settings-link").click()
+            nav(viewer,"#settings-link")
             expect(viewer.locator("#admin-panel")).to_be_hidden()
             # Create a second family session, revoke that one through session UI,
             # then change password from the current session.
@@ -237,7 +238,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             expect(session).to_have_count(1)
             session.get_by_role("button",name="Sign out device").click()
             eventually(viewer,lambda:viewer.locator("#sessions .account").count()==1,"session revoke UI")
-            second.locator("#refresh").click();expect(second.locator("#login")).to_be_visible();assert second.request.get(base+"/api/auth/me").status==401
+            nav(second,"#refresh");expect(second.locator("#login")).to_be_visible();assert second.request.get(base+"/api/auth/me").status==401
             viewer.get_by_text("My password",exact=True).click()
             viewer.locator("#old-password").fill(viewer_pw);viewer.locator("#change-new-password").fill(new_pw)
             viewer.get_by_role("button",name="Change password & sign out").click()
@@ -248,7 +249,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             viewer.locator("#password").fill(new_pw);viewer.get_by_role("button",name="Sign in",exact=True).click()
             expect(viewer.locator("#dashboard")).to_be_visible()
             account.get_by_role("button",name="Revoke sessions").click()
-            viewer.locator("#refresh").click();expect(viewer.locator("#login")).to_be_visible()
+            nav(viewer,"#refresh");expect(viewer.locator("#login")).to_be_visible()
             second.close();viewer.close()
             assert not errors,errors
             browser.close()

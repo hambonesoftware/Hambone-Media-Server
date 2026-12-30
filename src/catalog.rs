@@ -200,6 +200,8 @@ fn sidecar(root: &Path, rel: &str) -> Option<Metadata> {
 #[derive(Clone, Default, Serialize)]
 pub struct ScanStatus {
     pub running: bool,
+    /// Media files found so far by the current scan, or by the last one.
+    pub found: usize,
     pub last_started: Option<i64>,
     pub last_finished: Option<i64>,
     pub last_count: Option<usize>,
@@ -215,6 +217,7 @@ pub async fn scan_all(state: &AppState) -> ApiResult<usize> {
     {
         let mut status = state.scan_status.lock().map_err(|_| ApiError::internal())?;
         status.running = true;
+        status.found = 0;
         status.last_started = Some(now());
         status.last_error = None;
     }
@@ -270,6 +273,7 @@ async fn scan_inner(state: &AppState) -> ApiResult<usize> {
         Ok(roots)
     })
     .await?;
+    let progress = state.scan_status.clone();
     let (roots, entries) = tokio::task::spawn_blocking(move || {
         let mut entries = Vec::new();
         for root in &roots {
@@ -278,7 +282,11 @@ async fn scan_inner(state: &AppState) -> ApiResult<usize> {
             if canonical != root.path || !canonical.is_dir() {
                 return Err(ApiError::internal());
             }
-            for row in collect_media(&root.path)? {
+            for row in collect_media(&root.path, || {
+                if let Ok(mut status) = progress.lock() {
+                    status.found += 1;
+                }
+            })? {
                 if entries.len() >= MAX_SCAN_ENTRIES {
                     return Err(ApiError::new(
                         StatusCode::PAYLOAD_TOO_LARGE,

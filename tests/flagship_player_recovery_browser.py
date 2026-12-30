@@ -7,6 +7,7 @@ incremental playback backend; no browser API or media error mocks.
 import json,os,pathlib,secrets,shutil,socket,subprocess,tempfile,time,urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright,expect
+from ui_nav import nav
 from fixture_art import artwork
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=pathlib.Path(os.environ.get("HAMBONE_BIN",ROOT/"target/debug/hambone-media-server"))
@@ -60,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="hms-player-recovery-") as td:
             def options(pg):
                 if pg.locator("#playback-options").get_attribute("open") is None:pg.locator("#playback-options summary").click()
             sign_in(desktop,"/")
-            desktop.locator("#settings-link").click();desktop.locator("#scan").click()
+            nav(desktop,"#settings-link");desktop.locator("#scan").click()
             eventually(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==5,"real fixture media scan")
             valid_id=next(i["id"] for i in desktop.request.get(base+"/api/media").json()["items"] if i["title"]=="Valid chapter film")
             probe=desktop.request.get(base+f"/api/media/{valid_id}/probe").json()
@@ -98,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix="hms-player-recovery-") as td:
             capture(desktop,"desktop-fast-chapter-1440")
             desktop.locator("#close-player").click()
             # Photo error stops a running slideshow; next valid image still works.
-            desktop.locator('[data-facet="photo_album"]').click()
+            nav(desktop,'[data-facet="photo_album"]')
             desktop.get_by_role("button",name="Open Recovery gallery",exact=True).click();desktop.locator("#group-play").click()
             expect(desktop.locator("#playing-title")).to_have_text("Photo 1")
             desktop.locator("#photo").evaluate("i=>i.decode()")

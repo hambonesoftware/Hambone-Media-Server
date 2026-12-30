@@ -7,6 +7,7 @@ control on Chromium; actual AirPlay receiver/Safari remains physical acceptance.
 import json,os,pathlib,secrets,shutil,socket,subprocess,tempfile,time,urllib.request
 import pexpect
 from playwright.sync_api import sync_playwright,expect
+from ui_nav import nav
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 BIN=pathlib.Path(os.environ.get("HAMBONE_BIN",ROOT/"target/debug/hambone-media-server"))
 
@@ -50,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
                 pg.goto(base+path);pg.locator("#username").fill(name);pg.locator("#password").fill(pw);pg.get_by_role("button",name="Sign in",exact=True).click()
                 expect(pg.locator("#dashboard")).to_be_visible()
             sign_in(desktop,"/","admin",password)
-            desktop.locator("#settings-link").click();desktop.locator("#scan").click()
+            nav(desktop,"#settings-link");desktop.locator("#scan").click()
             eventually(desktop,lambda:desktop.request.get(base+"/api/media").json()["total"]==1,"scan")
             item=desktop.request.get(base+"/api/media").json()["items"][0]
             assert desktop.request.get(base+"/api/downloads/capabilities").json()["eligible"] is False
@@ -58,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
             desktop.locator("#media.grid-library").get_by_role("button",name="Details for Original tone",exact=True).click()
             detail=desktop.locator("#media-detail");expect(detail.get_by_role("button",name="Download original")).to_have_count(0)
             detail.get_by_role("button",name="Close details").click()
-            desktop.locator("#settings-link").click();desktop.locator("#admin-panel summary").click()
+            nav(desktop,"#settings-link");desktop.locator("#admin-panel summary").click()
             expect(desktop.locator("#download-policy-state")).to_contain_text("disabled")
             desktop.locator("#downloads-enable").click()
             expect(desktop.locator("#download-policy-state")).to_contain_text("Enabled")
@@ -86,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="hms-download-browser-") as td:
             assert all(path.startswith("/client/") and "/download" not in path and "/api/" not in path for path in paths),paths
             mobile.locator("#close-detail").tap()
             # Restricted viewer may see the allowed title but never receive a download.
-            desktop.locator("#settings-link").click()
+            nav(desktop,"#settings-link")
             if desktop.locator("#admin-panel").get_attribute("open") is None:desktop.locator("#admin-panel summary").click()
             desktop.locator("#new-username").fill("child-viewer");desktop.locator("#new-password").fill(viewer_pw)
             desktop.get_by_role("button",name="Create account").click()
