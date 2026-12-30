@@ -119,6 +119,26 @@ def native_capture(hwnd,name):
     assert shot.width>=400 and shot.height>=240
     shot.save(out/(name+".png"))
 
+def describe_windows(pid):
+    """Every visible window of the process with its text, to explain a failure."""
+    lines=[]
+    def label(hwnd):
+        name=C.create_unicode_buffer(80);u.GetClassNameW(hwnd,name,len(name))
+        value=C.create_unicode_buffer(400);result=C.c_size_t();u.SendMessageTimeoutW(hwnd,0x000D,len(value),C.addressof(value),SMTO_ABORTIFHUNG,1000,C.byref(result))
+        return f"{name.value} id={u.GetDlgCtrlID(hwnd)} enabled={bool(u.IsWindowEnabled(hwnd))} {value.value!r}"
+    @ENUM
+    def child(hwnd,_):
+        if u.IsWindowVisible(hwnd):lines.append("    "+label(hwnd))
+        return True
+    @ENUM
+    def top(hwnd,_):
+        owner=W.DWORD();u.GetWindowThreadProcessId(hwnd,C.byref(owner))
+        if owner.value==pid and u.IsWindowVisible(hwnd):
+            lines.append(f"  {hwnd} "+label(hwnd));u.EnumChildWindows(hwnd,child,0)
+        return True
+    u.EnumWindows(top,0)
+    return "\n".join(lines) or "  (none)"
+
 def click(dialog, ident):
     child=u.GetDlgItem(dialog,ident)
     assert child, f"Missing native button {ident}"
@@ -260,8 +280,12 @@ with tempfile.TemporaryDirectory(prefix="hambone-ui-") as td:
         # Add another folder while the server runs: it restarts and scans by itself.
         extra=root/"More films";extra.mkdir();(extra/"Second Film.mp4").write_bytes(b"\0"*64)
         command(107);picker=modal("folder dialog while running",1)
-        file_dialog_path(picker,extra)
-        click(wait_for(lambda:window(proc.pid,"#32770",lambda h:h!=picker and u.IsWindowVisible(h) and bool(u.GetDlgItem(h,2))),"add folder confirmation"),1)
+        # The dialog fills itself in after it appears, so let it settle like a person would.
+        time.sleep(2);file_dialog_path(picker,extra)
+        try:confirm=wait_for(lambda:window(proc.pid,"#32770",lambda h:h!=picker and u.IsWindowVisible(h) and bool(u.GetDlgItem(h,2))),"add folder confirmation")
+        except AssertionError:
+            print("Folder dialog",picker,"- open windows:\n"+describe_windows(proc.pid),flush=True);raise
+        click(confirm,1)
         def added():
             code,body=request("/api/libraries")
             return code==200 and "More films" in [x["name"] for x in json.loads(body)]
