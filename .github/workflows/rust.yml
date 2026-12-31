@@ -73,4 +73,5 @@ jobs:
       - run: |
           python3 tests/browser_smoke.py
           python3 tests/first_run_browser_smoke.py
+          python3 tests/metadata_browser_smoke.py
           python3 tests/pwa_browser_smoke.py

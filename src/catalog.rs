@@ -236,6 +236,9 @@ pub async fn scan_all(state: &AppState) -> ApiResult<usize> {
                 Err(e) => status.last_error = Some(e.message),
             }
         }
+        if result.is_ok() {
+            crate::tmdb::after_scan(&state);
+        }
         result
     })
     .await
@@ -414,7 +417,14 @@ pub async fn browse(
             || grouping::valid_facet(&facet) && grouping::valid_key(&group))
         || !matches!(
             sort.as_str(),
-            "" | "title" | "title-desc" | "newest" | "year" | "episode" | "filename"
+            "" | "title"
+                | "title-desc"
+                | "newest"
+                | "year"
+                | "year-old"
+                | "random"
+                | "episode"
+                | "filename"
         )
     {
         return Err(ApiError::bad("Invalid browse options"));
@@ -427,6 +437,8 @@ pub async fn browse(
             "title-desc"=>"COALESCE(json_extract(CASE WHEN json_valid(COALESCE(md.value,t.value,'')) THEN COALESCE(md.value,t.value) END,'$.title'),m.title) COLLATE NOCASE DESC,m.id",
             "newest"=>"m.added_at DESC,m.id DESC",
             "year"=>"json_extract(CASE WHEN json_valid(COALESCE(md.value,t.value,'')) THEN COALESCE(md.value,t.value) END,'$.year') DESC NULLS LAST,m.title COLLATE NOCASE,m.id",
+            "year-old"=>"json_extract(CASE WHEN json_valid(COALESCE(md.value,t.value,'')) THEN COALESCE(md.value,t.value) END,'$.year') ASC NULLS LAST,m.title COLLATE NOCASE,m.id",
+            "random"=>"random()",
             "episode"=>"hambone_episode_index(COALESCE(m.file_path,m.rel_path),COALESCE(md.value,t.value,'{}')),m.title COLLATE NOCASE,m.id",
             "filename"=>"COALESCE(m.file_path,m.rel_path) COLLATE NOCASE,m.id",
             "" if view=="recent"=>"m.added_at DESC,m.id DESC",

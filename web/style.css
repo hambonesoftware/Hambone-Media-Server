@@ -265,6 +265,27 @@ summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
 .resource-card strong{display:block}
 .eyebrow{color:var(--muted);font-size:.84rem}
 
+/* Posters & details: one large number to glance at */
+.route-artwork #settings-panel>:not(.settings-title):not(#settings-status):not(#provider-panel){display:none}
+#workspace:not(.route-artwork) #provider-panel{display:none}
+.artwork-count{margin:0 0 18px}
+.artwork-count strong{color:var(--screen);font:400 clamp(3.2rem,8vw,6.4rem)/.9 var(--title);text-transform:uppercase;font-variant-numeric:tabular-nums}
+#artwork-bar{height:5px;margin-bottom:14px}
+#artwork-shows{color:var(--soft)}
+#artwork-shows:empty,#provider-state:empty{display:none}
+#provider-progress{min-height:1.5em;color:var(--screen);overflow-wrap:anywhere}
+#provider-state{padding:.8rem 1rem;border-radius:3px;background:var(--raised);color:var(--screen)}
+#artwork-progress{margin:22px 0 28px}
+#artwork-attention{margin:28px 0}
+#provider-results .account>:first-child{min-width:0;overflow-wrap:anywhere}
+#provider-results .metadata-candidates{flex:1 1 100%;margin:0 0 12px}
+.card form.match-form,.match-form{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;align-items:end;gap:10px;max-width:640px;margin:0 0 12px}
+#home-rows{width:min(640px,calc(100vw - 32px));max-height:88dvh;padding:26px;overflow:auto}
+#home-rows h2{font:400 2.6rem/1 var(--title);text-transform:uppercase}
+.home-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0 0;padding:0;border:0}
+.home-row legend{margin-bottom:6px;font-weight:650}
+.change-rows{justify-self:start}
+
 /* Sign in: a house light, before the picture starts */
 #login{display:flex;flex-direction:column;justify-content:center;min-height:100dvh;padding:var(--bar) var(--gutter) 40px;background:radial-gradient(ellipse 60% 70% at 78% 42%,#4a3a2a 0,#1d1713 45%,#0a0909 78%)}
 #login>*{width:100%;max-width:380px}
@@ -311,6 +332,8 @@ footer{padding:0 var(--gutter) 24px}
   .docked .player-buttons{order:0;width:auto}
   .docked.player{bottom:calc(76px + env(safe-area-inset-bottom))}
   #metadata-form{grid-template-columns:1fr}
+  .match-form{grid-template-columns:minmax(0,1fr) 90px}.match-form button{grid-column:1/-1}
+  #artwork-attention .account button{width:100%}
   .admin-shortcuts{align-items:flex-start;flex-direction:column}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

@@ -163,6 +163,11 @@
         "path": "tests/first_run_browser_smoke.py"
       },
       {
+        "id": "metadata_browser",
+        "kind": "python",
+        "path": "tests/metadata_browser_smoke.py"
+      },
+      {
         "id": "mobile_browser",
         "kind": "python",
         "path": "tests/pwa_browser_smoke.py"
@@ -337,6 +342,7 @@
       "title": "Opt-in official TMDB movie/TV lookup, exact automatic match, manual ambiguity review, caching, credential/privacy and authorization boundaries (synthetic provider)",
       "state": "covered",
       "evidence": [
+        "metadata_browser",
         "rust_linux"
       ]
     },
@@ -346,6 +352,7 @@
       "title": "Graphical provider enable/disable, manual candidate approval, bounded progress/stop, local metadata edit and error states (browser provider fixture + backend HTTP synthetic provider)",
       "state": "covered",
       "evidence": [
+        "metadata_browser",
         "rust_linux",
         "family_browser"
       ]
