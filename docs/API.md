@@ -71,6 +71,28 @@ Progressive transcode `height` accepts only `720` (default) and `1080`; invalid 
 
 Selectable audio: `GET/HEAD /api/media/{id}/transcode?...&audio_stream=2` and `POST /api/media/{id}/hls` body `{"start_ms":0,"audio_stream":2}` accept an optional unsigned **absolute stream index** from the authenticated `/api/media/{id}/probe` response (`streams[].index` where `codec_type` is `audio`). Explicit choices need configured FFprobe; missing/non-audio indices return 400. Omitted selection preserves first audio track if present. HLS job responses identify the selection; jobs have unique isolated caches. The dashboard labels tracks from source title/language/codec/channels. Choose a track before conversion or adaptive preparation; switching a prepared HLS track requires stopping and preparing again. Direct play remains original and browser-dependent.
 
+## Home rows
+
+`GET /api/home` returns `{rows:[{show,sort,library?,genre?}],custom}` for the
+signed-in account: always three rows, `custom:false` while they are the standard
+ones. `PUT /api/home` with `{"rows":[…]}` saves three rows and `DELETE` restores
+the standard ones. `show` is `all`, `continue`, `movies`, `shows`, `music`,
+`photos`, `favorites`, `library` (with a library id) or `genre` (with a group key
+from `/api/groups?facet=genre`). `sort` is `newest`, `title`, `title-desc`,
+`year` (newest release first), `year-old` or `random`.
+
+## Posters and details (administrators)
+
+`GET /api/admin/metadata/status` returns `{enabled,job,movies,shows,attention}`.
+`movies` and `shows` count `{total,done,attention,waiting}`; `job` holds
+`{running,stopping,total,checked,matched,current,error,last_finished}`; and
+`attention` lists up to 200 titles as `{id,title,reason}`. `POST
+/api/admin/metadata/start` starts the background download, with `{"retry":true}`
+to include titles that found no match before, and `POST
+/api/admin/metadata/stop` stops it after the current title. Both return the same
+status. `POST /api/admin/media/{id}/metadata/search` accepts an optional
+`{"title","year"}` to search for something other than the file name.
+
 ## Grouped library navigation
 
 `GET /api/groups?facet=series|artist|album|photo_album|genre|duplicates&limit=24&offset=0`

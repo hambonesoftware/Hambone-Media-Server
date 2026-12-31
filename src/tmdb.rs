@@ -10,16 +10,39 @@ const ATTRIBUTION: &str =
     "This product uses the TMDB API but is not endorsed or certified by TMDB.";
 const MAX_JSON: usize = 1024 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
-const CACHE_LIMIT: i64 = 64 * 1024 * 1024;
+const CACHE_LIMIT: i64 = 1024 * 1024 * 1024;
 const TOKEN_FILE: &str = "tmdb-read-token";
 const MAX_BATCH: usize = 10;
+/// Titles TMDB could not settle are left alone this long unless the administrator tries again.
+const RETRY_AFTER: i64 = 7 * 86400;
+const KEY_REJECTED: &str =
+    "TMDB did not accept that key. Copy the API Read Access Token again from your TMDB API settings.";
+const UNREACHABLE: &str =
+    "TMDB could not be reached. Check this computer's internet connection, then try again.";
+const NOT_IDENTIFIED: &str =
+    "The file name does not say which movie or single episode this is. Rename it, or search for the title.";
 #[derive(Clone)]
 pub struct Provider {
     file: Option<PathBuf>,
     token: Arc<Mutex<Option<Zeroizing<String>>>>,
     gate: Arc<Semaphore>,
+    job: Arc<Mutex<Job>>,
+    /// Recent TMDB answers, so the episodes of one series do not repeat the same requests.
+    recent: Arc<Mutex<std::collections::VecDeque<(String, Vec<u8>)>>>,
     #[cfg(test)]
     fixture: bool,
+}
+/// The background download, as shown on the artwork screen.
+#[derive(Clone, Default, Serialize)]
+struct Job {
+    running: bool,
+    stopping: bool,
+    total: usize,
+    checked: usize,
+    matched: usize,
+    current: Option<String>,
+    error: Option<&'static str>,
+    last_finished: Option<i64>,
 }
 impl Provider {
     pub fn disabled() -> Self {
@@ -27,6 +50,8 @@ impl Provider {
             file: None,
             token: Arc::new(Mutex::new(None)),
             gate: Arc::new(Semaphore::new(1)),
+            job: Arc::default(),
+            recent: Arc::default(),
             #[cfg(test)]
             fixture: false,
         }
@@ -58,11 +83,26 @@ impl Provider {
         p.file = Some(file);
         Ok(p)
     }
-    fn permit(&self) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
-        self.gate
-            .clone()
-            .try_acquire_owned()
+    /// One lookup at a time. Waits for the title being downloaded instead of failing at once.
+    async fn permit(&self) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
+        tokio::time::timeout(Duration::from_secs(45), self.gate.clone().acquire_owned())
+            .await
+            .map_err(|_| ApiError::busy())?
             .map_err(|_| ApiError::busy())
+    }
+    fn is_fixture(&self) -> bool {
+        #[cfg(test)]
+        return self.fixture;
+        #[cfg(not(test))]
+        false
+    }
+    fn job(&self) -> Job {
+        self.job.lock().map(|j| j.clone()).unwrap_or_default()
+    }
+    fn update(&self, change: impl FnOnce(&mut Job)) {
+        if let Ok(mut job) = self.job.lock() {
+            change(&mut job);
+        }
     }
     fn token(&self) -> ApiResult<Zeroizing<String>> {
         self.token
@@ -79,8 +119,11 @@ impl Provider {
     fn enabled(&self) -> bool {
         self.token.lock().is_ok_and(|v| v.is_some())
     }
-    fn configure(&self, enabled: bool, token: Option<Zeroizing<String>>) -> ApiResult<()> {
-        let _permit = self.permit()?;
+    async fn configure(&self, enabled: bool, token: Option<Zeroizing<String>>) -> ApiResult<()> {
+        if !enabled {
+            self.update(|job| job.stopping = job.running);
+        }
+        let _permit = self.permit().await?;
         let path = self.file.as_ref().ok_or_else(ApiError::internal)?;
         if enabled {
             let value = match token {
@@ -88,6 +131,17 @@ impl Provider {
                 Some(_) => return Err(ApiError::bad("Use a valid TMDB API Read Access Token")),
                 None => self.token()?,
             };
+            // Find out now, not halfway through a library, whether TMDB accepts the key.
+            if !self.is_fixture() {
+                fetch(
+                    &value,
+                    "/3/configuration",
+                    &[],
+                    "application/json",
+                    MAX_JSON,
+                )
+                .await?;
+            }
             let mut tmp =
                 tempfile::NamedTempFile::new_in(path.parent().ok_or_else(ApiError::internal)?)
                     .map_err(|_| ApiError::internal())?;
@@ -121,6 +175,14 @@ pub fn migrate(c: &Connection) -> anyhow::Result<()> {
     drop(stmt);
     if !cols.iter().any(|c| c == "kind") {
         c.execute_batch("ALTER TABLE tmdb_matches ADD COLUMN kind TEXT NOT NULL DEFAULT 'movie';")?;
+    }
+    // Earlier matching skipped most files without a year. Look at those titles again, once.
+    if c.execute(
+        "INSERT OR IGNORE INTO settings(key,value) VALUES('tmdb_matcher','2')",
+        [],
+    )? > 0
+    {
+        c.execute("DELETE FROM tmdb_attempts", [])?;
     }
     Ok(())
 }
@@ -157,7 +219,10 @@ pub async fn provider_config(
 ) -> ApiResult<Json<serde_json::Value>> {
     let token = input.token.map(Zeroizing::new);
     admin(&state, &headers).await?;
-    state.tmdb.configure(input.enabled, token)?;
+    state.tmdb.configure(input.enabled, token).await?;
+    if input.enabled {
+        after_scan(&state);
+    }
     Ok(Json(status(&state.tmdb)))
 }
 #[derive(Debug, Clone)]
@@ -165,26 +230,86 @@ struct Source {
     id: i64,
     title: String,
     size: i64,
-    extension: String,
-    kind: String,
-    local: bool,
     matched: bool,
+    /// What to look for, or nothing when the name does not identify one title.
+    query: Option<QueryTitle>,
+}
+/// Local videos in libraries that hold movies or shows.
+const CANDIDATES: &str = "FROM media m JOIN libraries l ON l.id=m.library_id LEFT JOIN metadata md ON md.media_id=m.id LEFT JOIN tmdb_matches t ON t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size LEFT JOIN tmdb_attempts a ON a.media_id=m.id AND a.source_title=m.title AND a.source_size=m.size WHERE m.present=1 AND l.kind IN('movies','tv','mixed')";
+fn is_video(path: &str) -> bool {
+    media_mime(Path::new(path)).is_some_and(|m| m.starts_with("video/"))
 }
 async fn source(state: &AppState, id: i64) -> ApiResult<Source> {
-    db(state,move|c|c.query_row("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),l.kind,EXISTS(SELECT 1 FROM metadata md WHERE md.media_id=m.id),EXISTS(SELECT 1 FROM tmdb_matches t WHERE t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size) FROM media m JOIN libraries l ON m.library_id=l.id WHERE m.id=?1 AND m.present=1",[id],|r|{
-        let p:String=r.get(3)?;
-        Ok(Source{id:r.get(0)?,title:r.get(1)?,size:r.get(2)?,extension:media_mime(Path::new(&p)).unwrap_or("").to_owned(),kind:r.get(4)?,local:r.get(5)?,matched:r.get(6)?})
+    db(state,move|c|c.query_row("SELECT m.id,m.title,m.size,COALESCE(m.file_path,m.rel_path),l.kind,md.value,EXISTS(SELECT 1 FROM tmdb_matches t WHERE t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size) FROM media m JOIN libraries l ON m.library_id=l.id LEFT JOIN metadata md ON md.media_id=m.id WHERE m.id=?1 AND m.present=1",[id],|r|{
+        let path:String=r.get(3)?;let title:String=r.get(1)?;let library:String=r.get(4)?;
+        let local=r.get::<_,Option<String>>(5)?.and_then(|v|serde_json::from_str::<catalog::Metadata>(&v).ok());
+        let query=if is_video(&path){identify(&title,&path,local.as_ref())}else{None};
+        let query=query.filter(|q|if q.kind=="tv"{matches!(library.as_str(),"tv"|"mixed")}else{matches!(library.as_str(),"movies"|"mixed")});
+        Ok(Source{id:r.get(0)?,title,size:r.get(2)?,matched:r.get(6)?,query})
     }).optional()?.ok_or_else(ApiError::not_found)).await
 }
-fn eligible(s: &Source) -> bool {
-    s.extension.starts_with("video/")
-        && query_title(&s.title).is_some_and(|q| {
-            if q.kind == "tv" {
-                matches!(s.kind.as_str(), "tv" | "mixed")
-            } else {
-                matches!(s.kind.as_str(), "movies" | "mixed")
+/// Works out the title from the file name, then the folder around it, then any local details.
+fn identify(stem: &str, path: &str, local: Option<&catalog::Metadata>) -> Option<QueryTitle> {
+    let normal = path.replace('\\', "/");
+    let mut folders = normal.rsplit('/').skip(1).filter(|f| !f.is_empty());
+    let mut q = query_title(stem);
+    if q.as_ref().is_some_and(|q| q.kind == "movie") {
+        if let Some(folder) = folders
+            .next()
+            .and_then(query_title)
+            .filter(|f| f.kind == "movie" && f.year.is_some())
+        {
+            let q = q.as_mut()?;
+            let extra = normalize(stem).to_lowercase().split(' ').any(|t| {
+                matches!(
+                    t,
+                    "trailer" | "teaser" | "sample" | "featurette" | "extras" | "deleted"
+                )
+            });
+            let generic = matches!(title_key(&q.title).as_str(), "movie" | "video" | "film");
+            if q.year.is_none()
+                && !extra
+                && (generic || title_key(&q.title).starts_with(&title_key(&folder.title)))
+            {
+                (q.title, q.year, q.whole) = (folder.title, folder.year, None);
             }
-        })
+        }
+    } else if let Some((season, episode)) = normalize(stem).split(' ').next().and_then(episode_id) {
+        // Show Name (2020)/Season 1/S01E02.mkv
+        let show = folders.find(|f| {
+            let f = normalize(f).to_lowercase();
+            !f.strip_prefix("season")
+                .or_else(|| f.strip_prefix("series"))
+                .is_some_and(|n| n.trim().bytes().all(|b| b.is_ascii_digit()))
+                && f != "specials"
+        })?;
+        if normalize(stem).split(' ').skip(1).any(looks_episode) {
+            return None;
+        }
+        let show = query_title(show).filter(|f| f.kind == "movie")?;
+        q = Some(QueryTitle {
+            kind: "tv",
+            season: Some(season),
+            episode: Some(episode),
+            whole: None,
+            ..show
+        });
+    }
+    if let Some(m) = local {
+        let name = if q.as_ref().is_some_and(|q| q.kind == "tv") {
+            m.series.as_ref()
+        } else {
+            m.title.as_ref()
+        };
+        if let (Some(q), Some(name)) = (q.as_mut(), name) {
+            q.title = clipped(name, 200);
+            q.whole = None;
+            if q.kind == "movie" {
+                q.year = m.year.or(q.year);
+            }
+        }
+    }
+    q
 }
 #[derive(Debug, Clone, Serialize)]
 struct QueryTitle {
@@ -193,6 +318,33 @@ struct QueryTitle {
     kind: &'static str,
     season: Option<i64>,
     episode: Option<i64>,
+    /// The name with its trailing number kept, for titles such as Wonder Woman 1984.
+    #[serde(skip)]
+    whole: Option<String>,
+}
+/// Letters and digits only, so punctuation, accents and spacing cannot hide a match.
+fn title_key(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        match c {
+            '&' => out.push_str("and"),
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' => out.push('a'),
+            'ç' | 'ć' | 'č' => out.push('c'),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' | 'ī' => out.push('i'),
+            'ñ' | 'ń' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => out.push('o'),
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' => out.push('u'),
+            'š' | 'ś' => out.push('s'),
+            'ž' | 'ź' | 'ż' => out.push('z'),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ß' => out.push_str("ss"),
+            c if c.is_alphanumeric() => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 fn normalize(s: &str) -> String {
     s.chars()
@@ -255,6 +407,12 @@ fn query_title(stem: &str) -> Option<QueryTitle> {
                 | "hdr"
                 | "dvdrip"
                 | "remux"
+                | "brrip"
+                | "hdrip"
+                | "hdtv"
+                | "xvid"
+                | "divx"
+                | "uhd"
         )
     };
     let technical_end = tokens
@@ -278,9 +436,10 @@ fn query_title(stem: &str) -> Option<QueryTitle> {
     } else {
         ("movie", None, None, technical_end)
     };
+    let this_year = 1970 + now() / 31_556_952;
     let year = tokens[..end].iter().enumerate().rev().find_map(|(i, v)| {
         let y = v.parse::<i64>().ok()?;
-        (i > 0 && v.len() == 4 && (1880..=2100).contains(&y)).then_some((i, y))
+        (i > 0 && v.len() == 4 && (1880..=this_year + 2).contains(&y)).then_some((i, y))
     });
     let stop = year.map(|(i, _)| i).unwrap_or(end);
     let title = tokens[..stop].join(" ");
@@ -293,7 +452,14 @@ fn query_title(stem: &str) -> Option<QueryTitle> {
         kind,
         season,
         episode,
+        whole: year
+            .filter(|(i, _)| kind == "movie" && i + 1 == end)
+            .map(|_| tokens[..end].join(" ")),
     })
+}
+/// TMDB sends null for some empty text fields.
+fn text_or_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Candidate {
@@ -303,18 +469,26 @@ struct Candidate {
     year: Option<i64>,
     #[serde(default)]
     overview: String,
+    #[serde(skip)]
+    original: String,
+    #[serde(skip)]
+    votes: i64,
 }
 #[derive(Deserialize)]
 struct RawCandidate {
     id: i64,
     #[serde(alias = "name")]
     title: String,
-    #[serde(default, alias = "first_air_date")]
+    #[serde(default, alias = "first_air_date", deserialize_with = "text_or_null")]
     release_date: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_null")]
     overview: String,
     #[serde(default)]
     adult: bool,
+    #[serde(default, alias = "original_name", deserialize_with = "text_or_null")]
+    original_title: String,
+    #[serde(default)]
+    vote_count: i64,
 }
 #[derive(Deserialize)]
 struct SearchResponse {
@@ -352,35 +526,175 @@ fn clipped(s: &str, max: usize) -> String {
     }
     s[..end].to_string()
 }
-fn exact(q: &QueryTitle, c: &Candidate) -> bool {
-    q.year.is_some()
-        && q.year == c.year
-        && normalize(&q.title).to_lowercase() == normalize(&c.title).to_lowercase()
+fn same_title(q: &QueryTitle, c: &Candidate) -> bool {
+    let key = title_key(&q.title);
+    !key.is_empty() && (key == title_key(&c.title) || key == title_key(&c.original))
+}
+/// The only candidate, or one so much better known than its namesakes that it is clearly meant.
+fn clear_winner(mut found: Vec<&Candidate>) -> Option<&Candidate> {
+    found.sort_by_key(|c| -c.votes);
+    match found.as_slice() {
+        [only] => Some(only),
+        [top, next, ..] if top.votes >= 50 && top.votes >= next.votes * 10 => Some(top),
+        _ => None,
+    }
 }
 fn confident(q: &QueryTitle, candidates: &[Candidate], pages: i64) -> Option<i64> {
-    if pages != 1 {
-        return None;
+    let named = candidates.iter().filter(|c| same_title(q, c));
+    if let Some(year) = q.year {
+        // Release years often differ by one between countries and festivals.
+        for distance in [0, 1] {
+            let found = named
+                .clone()
+                .filter(|c| c.year.is_some_and(|y| (y - year).abs() == distance))
+                .collect::<Vec<_>>();
+            if !found.is_empty() {
+                return clear_winner(found).map(|c| c.id);
+            }
+        }
+        // Episode names often carry the year of the season, not of the series.
+        if q.kind != "tv" {
+            return None;
+        }
     }
-    let mut matched = candidates.iter().filter(|c| exact(q, c));
-    let id = matched.next()?.id;
-    matched.next().is_none().then_some(id)
+    clear_winner(named.collect())
+        .filter(|c| pages == 1 || c.votes >= 50)
+        .map(|c| c.id)
 }
 fn network_error() -> ApiError {
+    ApiError::new(StatusCode::BAD_GATEWAY, UNREACHABLE)
+}
+/// A problem with one title. The next title is still worth trying.
+fn title_error() -> ApiError {
     ApiError::new(
-        StatusCode::BAD_GATEWAY,
-        "TMDB request failed or exceeded limits",
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "TMDB has no usable details for this title.",
     )
 }
+fn only_this_title(e: &ApiError) -> bool {
+    matches!(
+        e.status,
+        StatusCode::UNPROCESSABLE_ENTITY | StatusCode::NOT_FOUND | StatusCode::BAD_REQUEST
+    )
+}
+/// Debug builds can be pointed at a loopback stand-in so tests never call TMDB.
+fn origin(official: &'static str) -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(port) = std::env::var("HAMBONE_TMDB_TEST_PORT") {
+        if let Ok(port) = port.parse::<u16>() {
+            return format!("http://127.0.0.1:{port}");
+        }
+    }
+    official.to_owned()
+}
 fn client() -> ApiResult<reqwest::Client> {
-    reqwest::Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(8))
-        .user_agent("HamboneMediaServer")
-        .build()
-        .map_err(|_| network_error())
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .https_only(!origin("https").starts_with("http://"))
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(20))
+                .user_agent("HamboneMediaServer")
+                .build()
+                .ok()
+        })
+        .clone()
+        .ok_or_else(network_error)
+}
+/// TMDB's older 32-character API key goes in the query; its Read Access Token in a header.
+fn authorize(request: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
+    if token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        request.query(&[("api_key", token)])
+    } else {
+        request.bearer_auth(token)
+    }
+}
+/// One API request, retried briefly when TMDB is busy or the connection drops.
+async fn fetch(
+    token: &str,
+    path: &str,
+    params: &[(&str, String)],
+    mime: &str,
+    max: usize,
+) -> ApiResult<Vec<u8>> {
+    let mut last = network_error();
+    for attempt in 0..3u64 {
+        let request = authorize(
+            client()?.get(format!("{}{path}", origin("https://api.themoviedb.org"))),
+            token,
+        );
+        let response = match request.query(params).send().await {
+            Ok(r) => r,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_secs(attempt + 1)).await;
+                continue;
+            }
+        };
+        let status = response.status();
+        if status.as_u16() == 429 || status.is_server_error() {
+            let wait = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                .unwrap_or(attempt + 1);
+            last = ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "TMDB is busy right now. Hambone will carry on after the next scan.",
+            );
+            tokio::time::sleep(Duration::from_secs(wait.min(10))).await;
+            continue;
+        }
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, KEY_REJECTED));
+        }
+        if !status.is_success() {
+            return Err(title_error());
+        }
+        if response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(|v| v.split(';').next() != Some(mime))
+        {
+            return Err(network_error());
+        }
+        return body(response, max).await;
+    }
+    Err(last)
+}
+async fn api<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    path: &str,
+    params: &[(&str, String)],
+) -> ApiResult<T> {
+    let key = format!("{path} {params:?}");
+    let known = state.tmdb.recent.lock().ok().and_then(|recent| {
+        recent
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    });
+    let bytes = match known {
+        Some(bytes) => bytes,
+        None => {
+            let token = state.tmdb.token()?;
+            let bytes = fetch(&token, path, params, "application/json", MAX_JSON).await?;
+            remember(state, key, &bytes);
+            bytes
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|_| title_error())
+}
+fn remember(state: &AppState, key: String, bytes: &[u8]) {
+    if let Ok(mut recent) = state.tmdb.recent.lock() {
+        recent.push_back((key, bytes.to_vec()));
+        while recent.len() > 8 {
+            recent.pop_front();
+        }
+    }
 }
 async fn body(mut response: reqwest::Response, max: usize) -> ApiResult<Vec<u8>> {
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > max as u64)
@@ -396,64 +710,26 @@ async fn body(mut response: reqwest::Response, max: usize) -> ApiResult<Vec<u8>>
     }
     Ok(out)
 }
-async fn json_response<T: serde::de::DeserializeOwned>(
-    request: reqwest::RequestBuilder,
-) -> ApiResult<T> {
-    let resp = request.send().await.map_err(|_| network_error())?;
-    if !resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(';').next() == Some("application/json"))
-    {
-        return Err(network_error());
-    }
-    serde_json::from_slice(&body(resp, MAX_JSON).await?).map_err(|_| network_error())
-}
-async fn search(state: &AppState, s: &Source) -> ApiResult<SearchResult> {
-    if !eligible(s) {
-        return Err(ApiError::bad(
-            "Matching supports movies and strict SxxEyy episodes in matching or mixed libraries",
-        ));
-    }
-    let q = query_title(&s.title)
-        .ok_or_else(|| ApiError::bad("No safe movie title could be inferred from the filename"))?;
-    let token = state.tmdb.token()?;
-    #[cfg(test)]
-    let fixture = state.tmdb.fixture;
-    #[cfg(not(test))]
-    let fixture = false;
-    let raw: SearchResponse = if fixture {
+async fn search(state: &AppState, q: &QueryTitle, by_year: bool) -> ApiResult<SearchResult> {
+    let raw: SearchResponse = if state.tmdb.is_fixture() {
         serde_json::from_value(serde_json::json!({"total_pages":1,"results":[{"id":17,"title":q.title,"release_date":format!("{}-01-01",q.year.unwrap_or(2001)),"overview":"Synthetic match","adult":false}]})).unwrap()
     } else {
-        let request = client()?
-            .get(if q.kind == "tv" {
-                "https://api.themoviedb.org/3/search/tv"
+        let mut params = vec![
+            ("query", q.title.clone()),
+            ("include_adult", "false".into()),
+            ("language", "en-US".into()),
+            ("page", "1".into()),
+        ];
+        if let Some(y) = q.year.filter(|_| by_year) {
+            let name = if q.kind == "tv" {
+                "first_air_date_year"
             } else {
-                "https://api.themoviedb.org/3/search/movie"
-            })
-            .bearer_auth(token.as_str())
-            .query(&[
-                ("query", q.title.as_str()),
-                ("include_adult", "false"),
-                ("language", "en-US"),
-                ("page", "1"),
-            ]);
-        let request = if let Some(y) = q.year {
-            request.query(&[(
-                if q.kind == "tv" {
-                    "first_air_date_year"
-                } else {
-                    "year"
-                },
-                y,
-            )])
-        } else {
-            request
-        };
-        json_response(request).await?
+                "year"
+            };
+            params.push((name, y.to_string()));
+        }
+        api(state, &format!("/3/search/{}", q.kind), &params).await?
     };
-    let complete = raw.results.len() <= 20;
     let candidates = raw
         .results
         .into_iter()
@@ -464,17 +740,41 @@ async fn search(state: &AppState, s: &Source) -> ApiResult<SearchResult> {
             title: clipped(&c.title, 200),
             year: year(&c.release_date),
             overview: clipped(&c.overview, 1024),
+            original: clipped(&c.original_title, 200),
+            votes: c.vote_count.max(0),
         })
         .collect::<Vec<_>>();
-    // Require complete, non-truncated page before treating exact match as unique.
-    let auto_candidate_id = confident(&q, &candidates, if complete { raw.total_pages } else { 2 });
+    let auto_candidate_id = confident(q, &candidates, raw.total_pages);
     Ok(SearchResult {
         title: q.title.clone(),
         year: q.year,
-        query: q,
+        query: q.clone(),
         candidates,
         auto_candidate_id,
     })
+}
+/// Search the year given first, then without it, then with a number that belongs to the title.
+async fn find(state: &AppState, q: &QueryTitle) -> ApiResult<SearchResult> {
+    let mut best = search(state, q, true).await?;
+    if best.auto_candidate_id.is_none() && q.year.is_some() {
+        let wider = search(state, q, false).await?;
+        if wider.auto_candidate_id.is_some() || best.candidates.is_empty() {
+            best = wider;
+        }
+    }
+    if let (None, Some(whole)) = (best.auto_candidate_id, &q.whole) {
+        let q = QueryTitle {
+            title: whole.clone(),
+            year: None,
+            whole: None,
+            ..q.clone()
+        };
+        let other = search(state, &q, false).await?;
+        if other.auto_candidate_id.is_some() || best.candidates.is_empty() {
+            best = other;
+        }
+    }
+    Ok(best)
 }
 #[derive(Deserialize, Default)]
 struct Named {
@@ -499,13 +799,13 @@ struct Details {
     title: String,
     #[serde(default)]
     adult: bool,
-    #[serde(default, alias = "first_air_date")]
+    #[serde(default, alias = "first_air_date", deserialize_with = "text_or_null")]
     release_date: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_null")]
     overview: String,
-    #[serde(default, alias = "original_name")]
+    #[serde(default, alias = "original_name", deserialize_with = "text_or_null")]
     original_title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_null")]
     tagline: String,
     #[serde(default)]
     runtime: Option<i64>,
@@ -526,22 +826,12 @@ struct EpisodeDetails {
     name: String,
     season_number: i64,
     episode_number: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_null")]
     air_date: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_null")]
     overview: String,
     #[serde(default)]
     runtime: Option<i64>,
-}
-#[derive(Deserialize)]
-struct Configuration {
-    images: ImageConfig,
-}
-#[derive(Deserialize)]
-struct ImageConfig {
-    secure_base_url: String,
-    poster_sizes: Vec<String>,
-    backdrop_sizes: Vec<String>,
 }
 fn text_field(s: &str) -> Option<String> {
     let s = clipped(s.trim(), 4096);
@@ -560,75 +850,84 @@ fn image_path(path: &str) -> Option<&str> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
     .then_some(name)
 }
-async fn image(path: Option<String>, size: &str, fixture: bool) -> Option<(String, Vec<u8>)> {
-    let path = path?;
-    let name = image_path(&path)?;
-    if !matches!(size, "w500" | "w780") {
-        return None;
-    }
-    let (mime, bytes) = if fixture {
-        (
-            "image/jpeg".to_owned(),
-            vec![0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 1, 0, 1, 1],
-        )
-    } else {
-        let response = client()
-            .ok()?
-            .get(format!("https://image.tmdb.org/t/p/{size}/{name}"))
-            .send()
-            .await
-            .ok()?;
-        let mime = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)?
-            .to_str()
-            .ok()?
-            .split(';')
-            .next()?
-            .to_owned();
-        if !matches!(mime.as_str(), "image/jpeg" | "image/png") {
-            return None;
-        }
-        (mime, body(response, MAX_IMAGE).await.ok()?)
+/// A picture that TMDB does not have is fine; one that failed to arrive is an error, so the
+/// title is tried again later instead of staying without a poster.
+async fn image(
+    state: &AppState,
+    path: Option<String>,
+    size: &str,
+) -> ApiResult<Option<(String, Vec<u8>)>> {
+    let Some(name) = path.as_deref().and_then(image_path) else {
+        return Ok(None);
     };
-    if sidecars::artwork_mime(Path::new(name), &bytes)? != mime {
-        return None;
+    let checked = |bytes: Vec<u8>| {
+        let mime = sidecars::artwork_mime(Path::new(name), &bytes)?;
+        Some((mime.to_owned(), bytes))
+    };
+    if state.tmdb.is_fixture() {
+        return Ok(checked(vec![
+            0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 1, 0, 1, 1,
+        ]));
     }
-    Some((mime, bytes))
+    let key = format!("image {size}/{name}");
+    let known = state.tmdb.recent.lock().ok().and_then(|recent| {
+        recent
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    });
+    if let Some(bytes) = known {
+        return Ok(checked(bytes));
+    }
+    for attempt in 0..3u64 {
+        let url = format!("{}/t/p/{size}/{name}", origin("https://image.tmdb.org"));
+        if let Ok(response) = client()?.get(url).send().await {
+            let status = response.status();
+            if status.is_success() {
+                if response
+                    .content_length()
+                    .is_some_and(|n| n > MAX_IMAGE as u64)
+                {
+                    return Ok(None);
+                }
+                if let Ok(bytes) = body(response, MAX_IMAGE).await {
+                    remember(state, key, &bytes);
+                    return Ok(checked(bytes));
+                }
+            } else if status.is_client_error() && status.as_u16() != 429 {
+                return Ok(None);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(attempt + 1)).await;
+    }
+    Err(ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "TMDB answered, but its picture server could not be reached. Check your internet connection or firewall, then try again.",
+    ))
 }
-async fn apply(state: &AppState, s: &Source, id: i64, method: &str) -> ApiResult<()> {
-    let token = state.tmdb.token()?;
-    #[cfg(test)]
-    let fixture = state.tmdb.fixture;
-    #[cfg(not(test))]
-    let fixture = false;
-    let q = query_title(&s.title).ok_or_else(|| ApiError::bad("Invalid movie title"))?;
+async fn apply(
+    state: &AppState,
+    s: &Source,
+    q: &QueryTitle,
+    id: i64,
+    method: &str,
+) -> ApiResult<()> {
+    let fixture = state.tmdb.is_fixture();
     let details: Details = if fixture {
         serde_json::from_value(serde_json::json!({"id":id,"title":q.title,"release_date":format!("{}-01-01",q.year.unwrap_or(2001)),"overview":"Synthetic summary","poster_path":"/fixture.jpg","backdrop_path":"/fixture.jpg"})).unwrap()
     } else {
-        json_response(
-            client()?
-                .get(format!("https://api.themoviedb.org/3/{}/{id}", q.kind))
-                .bearer_auth(token.as_str())
-                .query(&[("language", "en-US"), ("append_to_response", "credits")]),
+        api(
+            state,
+            &format!("/3/{}/{id}", q.kind),
+            &[
+                ("language", "en-US".into()),
+                ("append_to_response", "credits".into()),
+            ],
         )
         .await?
     };
     if details.id != id || details.adult || details.title.trim().is_empty() {
-        return Err(network_error());
-    }
-    if method == "auto"
-        && !exact(
-            &q,
-            &Candidate {
-                id: details.id,
-                title: details.title.clone(),
-                year: year(&details.release_date),
-                overview: String::new(),
-            },
-        )
-    {
-        return Err(network_error());
+        return Err(title_error());
     }
     let mut metadata = catalog::Metadata {
         title: text_field(&details.title),
@@ -683,13 +982,10 @@ async fn apply(state: &AppState, s: &Source, id: i64, method: &str) -> ApiResult
         let info: EpisodeDetails = if fixture {
             serde_json::from_value(serde_json::json!({"id":111,"name":"Synthetic episode","season_number":season,"episode_number":episode,"air_date":"2020-02-02","overview":"Synthetic episode summary","runtime":45})).unwrap()
         } else {
-            json_response(
-                client()?
-                    .get(format!(
-                        "https://api.themoviedb.org/3/tv/{id}/season/{season}/episode/{episode}"
-                    ))
-                    .bearer_auth(token.as_str())
-                    .query(&[("language", "en-US")]),
+            api(
+                state,
+                &format!("/3/tv/{id}/season/{season}/episode/{episode}"),
+                &[("language", "en-US".into())],
             )
             .await?
         };
@@ -698,7 +994,7 @@ async fn apply(state: &AppState, s: &Source, id: i64, method: &str) -> ApiResult
             || info.episode_number != episode
             || info.name.trim().is_empty()
         {
-            return Err(network_error());
+            return Err(title_error());
         }
         metadata.series = text_field(&details.title);
         metadata.season = Some(season);
@@ -711,33 +1007,8 @@ async fn apply(state: &AppState, s: &Source, id: i64, method: &str) -> ApiResult
         metadata.tagline = None;
     }
     // Never infer/raise parental rating from provider popularity or uncertain certification.
-    let config: Option<Configuration> = if fixture {
-        Some(Configuration {
-            images: ImageConfig {
-                secure_base_url: "https://image.tmdb.org/t/p/".into(),
-                poster_sizes: vec!["w500".into()],
-                backdrop_sizes: vec!["w780".into()],
-            },
-        })
-    } else {
-        json_response(
-            client()?
-                .get("https://api.themoviedb.org/3/configuration")
-                .bearer_auth(token.as_str()),
-        )
-        .await
-        .ok()
-    };
-    let (mut poster, mut backdrop) = (None, None);
-    if let Some(cfg) = config.filter(|c| c.images.secure_base_url == "https://image.tmdb.org/t/p/")
-    {
-        if cfg.images.poster_sizes.iter().any(|s| s == "w500") {
-            poster = image(details.poster_path, "w500", fixture).await;
-        }
-        if cfg.images.backdrop_sizes.iter().any(|s| s == "w780") {
-            backdrop = image(details.backdrop_path, "w780", fixture).await;
-        }
-    }
+    let poster = image(state, details.poster_path, "w500").await?;
+    let backdrop = image(state, details.backdrop_path, "w780").await?;
     let value = serde_json::to_string(&metadata).map_err(|_| ApiError::internal())?;
     let (pm, p) = poster
         .map(|(m, b)| (Some(m), Some(b)))
@@ -759,19 +1030,49 @@ async fn apply(state: &AppState, s: &Source, id: i64, method: &str) -> ApiResult
         tx.commit()?;Ok(())
     }).await
 }
+/// A title typed by the administrator when the file name does not help.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    title: Option<String>,
+    year: Option<i64>,
+}
+fn wanted(s: &Source, title: Option<String>, year: Option<i64>) -> ApiResult<QueryTitle> {
+    let Some(title) = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) else {
+        return s.query.clone().ok_or_else(|| ApiError::bad(NOT_IDENTIFIED));
+    };
+    if title.len() > 200 || year.is_some_and(|y| !(1880..=2200).contains(&y)) {
+        return Err(ApiError::bad("Enter a shorter title and a four-digit year"));
+    }
+    let known = s.query.as_ref();
+    Ok(QueryTitle {
+        title,
+        year,
+        kind: known.map_or("movie", |q| q.kind),
+        season: known.and_then(|q| q.season),
+        episode: known.and_then(|q| q.episode),
+        whole: None,
+    })
+}
 pub async fn search_item(
     State(state): State<AppState>,
     AxPath(id): AxPath<i64>,
     headers: HeaderMap,
+    body: Option<Json<Wanted>>,
 ) -> ApiResult<Json<SearchResult>> {
     admin(&state, &headers).await?;
-    let _permit = state.tmdb.permit()?;
-    Ok(Json(search(&state, &source(&state, id).await?).await?))
+    let input = body.map(|b| b.0).unwrap_or_default();
+    state.tmdb.token()?;
+    let _permit = state.tmdb.permit().await?;
+    let q = wanted(&source(&state, id).await?, input.title, input.year)?;
+    Ok(Json(find(&state, &q).await?))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchInput {
     tmdb_id: i64,
+    title: Option<String>,
+    year: Option<i64>,
 }
 pub async fn match_item(
     State(state): State<AppState>,
@@ -780,14 +1081,242 @@ pub async fn match_item(
     Json(input): Json<MatchInput>,
 ) -> ApiResult<StatusCode> {
     admin(&state, &headers).await?;
-    let _permit = state.tmdb.permit()?;
+    let _permit = state.tmdb.permit().await?;
     let s = source(&state, id).await?;
-    let result = search(&state, &s).await?;
+    let q = wanted(&s, input.title, input.year)?;
+    let result = find(&state, &q).await?;
     if !result.candidates.iter().any(|c| c.id == input.tmdb_id) {
         return Err(ApiError::bad("Choose a returned TMDB candidate"));
     }
-    apply(&state, &s, input.tmdb_id, "manual").await?;
+    apply(&state, &s, &q, input.tmdb_id, "manual").await?;
     Ok(StatusCode::NO_CONTENT)
+}
+/// Look up one title and keep the result. An error means that trying more titles is pointless.
+async fn process(state: &AppState, item: &Source) -> ApiResult<(&'static str, SearchResult)> {
+    let empty = |q: Option<&QueryTitle>| SearchResult {
+        title: item.title.clone(),
+        year: None,
+        query: q.cloned().unwrap_or(QueryTitle {
+            title: item.title.clone(),
+            year: None,
+            kind: "movie",
+            season: None,
+            episode: None,
+            whole: None,
+        }),
+        candidates: vec![],
+        auto_candidate_id: None,
+    };
+    let Some(q) = &item.query else {
+        record_attempt(state, item, "skipped").await?;
+        return Ok(("skipped", empty(None)));
+    };
+    let found = match find(state, q).await {
+        Ok(found) => found,
+        Err(e) if only_this_title(&e) => {
+            record_attempt(state, item, "failed").await?;
+            return Ok(("failed", empty(Some(q))));
+        }
+        Err(e) => return Err(e),
+    };
+    let status = match found.auto_candidate_id {
+        Some(id) => match apply(state, item, q, id, "auto").await {
+            Ok(()) => "matched",
+            Err(e) if only_this_title(&e) => "failed",
+            Err(e) => return Err(e),
+        },
+        None if found.candidates.is_empty() => "no_match",
+        None => "ambiguous",
+    };
+    if status != "matched" {
+        record_attempt(state, item, status).await?;
+    }
+    Ok((status, found))
+}
+/// Videos still to look up, movies and newest arrivals first.
+async fn pending(state: &AppState) -> ApiResult<Vec<i64>> {
+    db(state, |c| {
+        let mut q = c.prepare(&format!("SELECT m.id,COALESCE(m.file_path,m.rel_path) {CANDIDATES} AND t.media_id IS NULL AND (a.media_id IS NULL OR a.attempted_at<=?1) ORDER BY hambone_kind(COALESCE(m.file_path,m.rel_path),l.kind,'{{}}',''),m.added_at DESC,m.id"))?;
+        let rows = q
+            .query_map([now() - RETRY_AFTER], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, path)| is_video(path))
+            .map(|(id, _)| id)
+            .collect())
+    })
+    .await
+}
+/// Called when a scan ends or a key is saved. Does nothing until the administrator adds a key.
+pub fn after_scan(state: &AppState) {
+    if state.tmdb.enabled() && !state.tmdb.is_fixture() {
+        start(state);
+    }
+}
+fn start(state: &AppState) {
+    {
+        let Ok(mut job) = state.tmdb.job.lock() else {
+            return;
+        };
+        if job.running {
+            job.stopping = false;
+            return;
+        }
+        *job = Job {
+            running: true,
+            last_finished: job.last_finished,
+            ..Default::default()
+        };
+    }
+    let state = state.clone();
+    tokio::spawn(async move {
+        let result = download(&state).await;
+        state.tmdb.update(|job| {
+            job.running = false;
+            job.stopping = false;
+            job.current = None;
+            job.last_finished = Some(now());
+            job.error = result.err().map(|e| e.message);
+        });
+        if let Ok(mut recent) = state.tmdb.recent.lock() {
+            recent.clear();
+        }
+    });
+}
+async fn download(state: &AppState) -> ApiResult<()> {
+    loop {
+        let ids = pending(state).await?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        state.tmdb.update(|job| job.total = job.checked + ids.len());
+        for id in ids {
+            let _permit = state.tmdb.permit().await?;
+            if state.tmdb.job().stopping {
+                return Ok(());
+            }
+            // A title can disappear or be matched by hand while it waits.
+            if let Ok(item) = source(state, id).await {
+                if !item.matched {
+                    let name = item
+                        .query
+                        .as_ref()
+                        .map_or(&item.title, |q| &q.title)
+                        .clone();
+                    state.tmdb.update(|job| job.current = Some(name));
+                    let (status, _) = process(state, &item).await?;
+                    if status == "matched" {
+                        state.tmdb.update(|job| job.matched += 1);
+                    }
+                }
+            }
+            state.tmdb.update(|job| job.checked += 1);
+        }
+    }
+}
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct JobInput {
+    /// Look again at titles that found no match before.
+    #[serde(default)]
+    retry: bool,
+}
+pub async fn job_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<JobInput>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    admin(&state, &headers).await?;
+    state.tmdb.token()?;
+    if body.is_some_and(|b| b.retry) {
+        db(&state, |c| {
+            c.execute("DELETE FROM tmdb_attempts", [])?;
+            Ok(())
+        })
+        .await?;
+    }
+    start(&state);
+    Ok(Json(progress(&state).await?))
+}
+pub async fn job_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    admin(&state, &headers).await?;
+    state.tmdb.update(|job| job.stopping = job.running);
+    Ok(Json(progress(&state).await?))
+}
+pub async fn job_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    admin(&state, &headers).await?;
+    Ok(Json(progress(&state).await?))
+}
+#[derive(Default, Serialize)]
+struct Tally {
+    total: usize,
+    done: usize,
+    attention: usize,
+    waiting: usize,
+}
+async fn progress(state: &AppState) -> ApiResult<serde_json::Value> {
+    let kind = catalog::KIND;
+    let rows = db(state, move |c| {
+        let mut q = c.prepare(&format!("SELECT m.id,m.title,COALESCE(m.file_path,m.rel_path),{kind},t.media_id IS NOT NULL,md.media_id IS NOT NULL,CASE WHEN a.attempted_at>?1 THEN a.status END {CANDIDATES} ORDER BY m.title COLLATE NOCASE,m.id"))?;
+        let rows = q
+            .query_map([now() - RETRY_AFTER], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .await?;
+    let (mut movies, mut shows) = (Tally::default(), Tally::default());
+    let mut attention = Vec::new();
+    for (id, title, path, kind, matched, local, attempt) in rows {
+        if !is_video(&path) {
+            continue;
+        }
+        let tally = if kind == "show" {
+            &mut shows
+        } else {
+            &mut movies
+        };
+        tally.total += 1;
+        match attempt {
+            _ if matched => tally.done += 1,
+            None => tally.waiting += 1,
+            // Details that came with the file are enough, even when TMDB has none.
+            Some(_) if local => tally.done += 1,
+            Some(status) => {
+                tally.attention += 1;
+                if attention.len() < 200 {
+                    let reason = match status.as_str() {
+                        "ambiguous" => "Several titles fit. Choose the right one.",
+                        "no_match" => "TMDB has nothing under this name.",
+                        "failed" => "TMDB found the title but has no usable details for it.",
+                        _ => NOT_IDENTIFIED,
+                    };
+                    attention.push(serde_json::json!({"id":id,"title":title,"reason":reason}));
+                }
+            }
+        }
+    }
+    Ok(
+        serde_json::json!({"enabled":state.tmdb.enabled(),"job":state.tmdb.job(),"movies":movies,"shows":shows,"attention":attention}),
+    )
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -801,15 +1330,11 @@ pub async fn auto_match(
     Json(input): Json<AutoInput>,
 ) -> ApiResult<Json<serde_json::Value>> {
     admin(&state, &headers).await?;
-    let _permit = state.tmdb.permit()?;
     state.tmdb.token()?;
-    let limit = input.limit.unwrap_or_else(|| {
-        input
-            .media_ids
-            .as_ref()
-            .map(|v| v.len().max(1))
-            .unwrap_or(5)
-    });
+    let _permit = state.tmdb.permit().await?;
+    let limit = input
+        .limit
+        .unwrap_or_else(|| input.media_ids.as_ref().map_or(5, |v| v.len().max(1)));
     if !(1..=MAX_BATCH).contains(&limit)
         || input
             .media_ids
@@ -819,71 +1344,42 @@ pub async fn auto_match(
         return Err(ApiError::bad("Match at most ten movies per batch"));
     }
     let default_batch = input.media_ids.is_none();
-    let ids=match input.media_ids{Some(ids)=>ids,None=>db(&state,move|c|{
-        let mut q=c.prepare("SELECT m.id FROM media m JOIN libraries l ON l.id=m.library_id WHERE m.present=1 AND l.kind IN('movies','tv','mixed') AND NOT EXISTS(SELECT 1 FROM metadata md WHERE md.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM tmdb_matches t WHERE t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size) AND NOT EXISTS(SELECT 1 FROM tmdb_attempts a WHERE a.media_id=m.id AND a.source_title=m.title AND a.source_size=m.size AND a.attempted_at>?1) ORDER BY m.id LIMIT 200")?;
-        let ids=q.query_map([now()-86400],|r|r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;Ok(ids)
-    }).await?};
-    let mut results = Vec::new();
-    let mut attempts = 0;
-    let mut skipped = 0;
+    let ids = match input.media_ids {
+        Some(ids) => ids,
+        None => pending(&state).await?,
+    };
+    let (mut results, mut attempts, mut skipped) = (Vec::new(), 0, 0);
     let mut provider_error = false;
     for id in ids {
-        if attempts >= limit {
+        if attempts >= limit || results.len() >= MAX_BATCH {
             break;
         }
         let item = match source(&state, id).await {
-            Ok(s) => s,
-            Err(_) => {
-                if results.len() < MAX_BATCH {
-                    results.push(serde_json::json!({"media_id":id,"status":"skipped"}));
-                }
+            Ok(s) if !s.matched => s,
+            _ => {
+                skipped += 1;
+                results.push(serde_json::json!({"media_id":id,"status":"skipped"}));
                 continue;
             }
         };
-        if !eligible(&item)
-            || item.local
-            || item.matched
-            || query_title(&item.title).is_none_or(|q| q.year.is_none())
-        {
-            skipped += 1;
-            if default_batch {
-                record_attempt(&state, &item, "skipped").await?;
+        match process(&state, &item).await {
+            Ok((status, found)) => {
+                if status == "skipped" {
+                    skipped += 1;
+                } else {
+                    attempts += 1;
+                }
+                results.push(serde_json::json!({"media_id":id,"title":item.title,"status":status,"tmdb_id":found.auto_candidate_id,"candidates":found.candidates}));
             }
-            if results.len() < MAX_BATCH {
-                results.push(serde_json::json!({"media_id":id,"status":"skipped"}));
-            }
-            continue;
-        }
-        attempts += 1;
-        let search = match search(&state, &item).await {
-            Ok(v) => v,
             Err(_) => {
                 results.push(serde_json::json!({"media_id":id,"status":"provider_error"}));
                 provider_error = true;
                 break;
             }
-        };
-        if let Some(tmdb_id) = search.auto_candidate_id {
-            if apply(&state, &item, tmdb_id, "auto").await.is_err() {
-                results.push(serde_json::json!({"media_id":id,"status":"provider_error"}));
-                provider_error = true;
-                break;
-            }
-            results.push(serde_json::json!({"media_id":id,"status":"matched","tmdb_id":tmdb_id}));
-        } else {
-            let status = if search.candidates.is_empty() {
-                "no_match"
-            } else {
-                "ambiguous"
-            };
-            record_attempt(&state, &item, status).await?;
-            results.push(
-                serde_json::json!({"media_id":id,"status":status,"candidates":search.candidates}),
-            );
         }
     }
     let remaining = if default_batch {
-        Some(db(&state,|c|Ok(c.query_row("SELECT count(*) FROM media m JOIN libraries l ON l.id=m.library_id WHERE m.present=1 AND l.kind IN('movies','tv','mixed') AND NOT EXISTS(SELECT 1 FROM metadata md WHERE md.media_id=m.id) AND NOT EXISTS(SELECT 1 FROM tmdb_matches t WHERE t.media_id=m.id AND t.source_title=m.title AND t.source_size=m.size) AND NOT EXISTS(SELECT 1 FROM tmdb_attempts a WHERE a.media_id=m.id AND a.source_title=m.title AND a.source_size=m.size AND a.attempted_at>?1)",[now()-86400],|r|r.get::<_,i64>(0))?)).await?)
+        Some(pending(&state).await?.len())
     } else {
         None
     };
@@ -935,11 +1431,55 @@ mod tests {
             title: "A Movie".into(),
             year: Some(2020),
             overview: String::new(),
+            original: String::new(),
+            votes: 0,
+        };
+        let with = |id, title: &str, year, votes| Candidate {
+            id,
+            title: title.into(),
+            year: Some(year),
+            votes,
+            ..c.clone()
         };
         assert_eq!(confident(&q, &[c.clone()], 1), Some(1));
+        assert_eq!(confident(&q, &[c.clone()], 4), Some(1));
         assert!(confident(&q, &[c.clone(), Candidate { id: 2, ..c.clone() }], 1).is_none());
-        assert!(confident(&q, &[c.clone()], 2).is_none());
-        assert!(confident(&query_title("A Movie").unwrap(), &[c], 1).is_none());
+        // The exact year wins, then one year either side, and never further for a movie.
+        let near = [with(3, "A Movie", 2021, 9), with(4, "A Movie", 2005, 900)];
+        assert_eq!(confident(&q, &near, 1), Some(3));
+        assert!(confident(&q, &near[1..], 1).is_none());
+        assert!(confident(&q, &[with(5, "Another Movie", 2020, 900)], 1).is_none());
+        // Without a year only an obvious title is taken.
+        let bare = query_title("A Movie").unwrap();
+        assert_eq!(confident(&bare, &[c.clone()], 1), Some(1));
+        assert!(confident(&bare, &[c.clone()], 2).is_none());
+        assert_eq!(
+            confident(&bare, &[with(6, "A Movie", 1990, 4000), c.clone()], 3),
+            Some(6)
+        );
+        assert!(confident(
+            &bare,
+            &[
+                with(6, "A Movie", 1990, 4000),
+                with(7, "A Movie", 2020, 3000)
+            ],
+            1
+        )
+        .is_none());
+        for (file, title) in [
+            ("Amelie", "Amélie"),
+            ("Spider-Man", "Spider Man"),
+            ("Oceans Eleven", "Ocean's Eleven"),
+            ("Fast and Furious", "Fast & Furious"),
+        ] {
+            assert_eq!(title_key(file), title_key(title));
+        }
+        let ww = query_title("Wonder Woman 1984").unwrap();
+        assert_eq!(ww.whole.as_deref(), Some("Wonder Woman 1984"));
+        assert_eq!(
+            query_title("Blade Runner 2049").unwrap().title,
+            "Blade Runner 2049"
+        );
         let tv = query_title("Show.2020.S01E03.1080p").unwrap();
         assert_eq!(tv.kind, "tv");
         assert_eq!(tv.title, "Show");
@@ -963,6 +1503,37 @@ mod tests {
             image_path("/official-image.jpg"),
             Some("official-image.jpg")
         );
+    }
+    #[test]
+    fn folders_and_local_details_identify_titles() {
+        let q = identify("heat.dvdrip", "Movies/Heat (1995)/heat.dvdrip.mkv", None).unwrap();
+        assert_eq!((q.title.as_str(), q.year), ("Heat", Some(1995)));
+        let q = identify("movie", "D:\\Films\\Heat (1995)\\movie.mkv", None).unwrap();
+        assert_eq!((q.title.as_str(), q.year), ("Heat", Some(1995)));
+        let q = identify("Heat trailer", "Heat (1995)/Heat trailer.mkv", None).unwrap();
+        assert_eq!(q.year, None);
+        let q = identify("Dune", "Films 2020/Dune.mkv", None).unwrap();
+        assert_eq!(q.year, None);
+        let q = identify(
+            "S01E02 - Pilot",
+            "TV/Show (2020)/Season 1/S01E02 - Pilot.mkv",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (q.title.as_str(), q.year, q.kind),
+            ("Show", Some(2020), "tv")
+        );
+        assert_eq!((q.season, q.episode), (Some(1), Some(2)));
+        assert!(identify("S01E02", "S01E02.mkv", None).is_none());
+        assert!(identify("S01E02 S01E03", "Show/S01E02 S01E03.mkv", None).is_none());
+        let local = catalog::Metadata {
+            title: Some("Heat".into()),
+            year: Some(1995),
+            ..Default::default()
+        };
+        let q = identify("ht95", "ht95.mkv", Some(&local)).unwrap();
+        assert_eq!((q.title.as_str(), q.year), ("Heat", Some(1995)));
     }
     async fn req(
         base: &str,
@@ -1132,8 +1703,45 @@ mod tests {
         assert_eq!(status, 200);
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["results"][0]["status"], "matched");
-        assert_eq!(v["results"][1]["status"], "skipped");
-        assert_eq!(v["results"][2]["status"], "skipped");
+        // Local details stay in charge; TMDB only adds the artwork they lack.
+        assert_eq!(v["results"][1]["status"], "matched");
+        assert_eq!(v["results"][2]["status"], "matched");
+        let (_, body) = req(
+            &base,
+            Method::GET,
+            &format!("/api/media/{local}"),
+            Some(&admin),
+            None,
+        )
+        .await;
+        let kept: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(kept["metadata_source"], "local");
+        assert_eq!(kept["title"], "Local priority");
+        for (method, path) in [
+            (Method::GET, "status"),
+            (Method::POST, "start"),
+            (Method::POST, "stop"),
+        ] {
+            let path = format!("/api/admin/metadata/{path}");
+            assert_eq!(req(&base, method, &path, Some(&viewer), None).await.0, 403);
+        }
+        let (_, body) = req(
+            &base,
+            Method::GET,
+            "/api/admin/metadata/status",
+            Some(&admin),
+            None,
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            (v["movies"]["done"].as_u64(), v["movies"]["total"].as_u64()),
+            (Some(3), Some(4))
+        );
+        assert_eq!(
+            (v["shows"]["done"].as_u64(), v["shows"]["total"].as_u64()),
+            (Some(0), Some(2))
+        );
         let mut done = false;
         for _ in 0..6 {
             let (code, body) = req(
@@ -1182,7 +1790,7 @@ mod tests {
         assert_eq!(query["query"]["kind"], "tv");
         assert_eq!(query["query"]["season"], 2);
         assert_eq!(query["query"]["episode"], 4);
-        assert_eq!(query["auto_candidate_id"], serde_json::Value::Null);
+        assert_eq!(query["auto_candidate_id"], 17);
         assert_eq!(
             req(
                 &base,

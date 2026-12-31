@@ -76,12 +76,14 @@ The optional TMDB integration uses the official developer API, not web scraping:
 
 1. Visit [TMDB API settings](https://www.themoviedb.org/settings/api) and
    obtain your own API Read Access Token under the applicable terms.
-2. On your **local** HMS dashboard, go to **Settings → Server administration →
-   Movie and TV artwork**. Paste the token only there; enable metadata.
-3. Choose **Find missing matches**. The server auto-matches confident unique
-   title/year results; ambiguous results require manual approval. Stop
-   a batch when desired. Strict single-episode filenames such as
-   `Series Name (2020) S01E02.mp4` support episode matching.
+2. On your **local** HMS dashboard, open **You > Posters & details**, paste the
+   token and choose **Save key and download**.
+3. Hambone downloads posters and details in the background, now and after every
+   scan. The same page counts the movies that are done and lists any title that
+   needs your help.
+
+Each account can choose the three rows on its home screen, and how each is
+sorted, under **You > Home rows**.
 
 Artwork is cached locally, and your media files are not uploaded. TMDB
 offers free personal/noncommercial API use subject to its [terms and FAQ](https://developer.themoviedb.org/docs/faq);

@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
             state=page.request.get(url+"/api/admin/scan/status").json();assert state["found"]==2 and not state["running"],state
 
             # An unreadable folder says so, keeps the library, and can be retried.
-            media.rename(root/"moved");page.locator("#scan").click()
+            media.rename(root/"moved");page.locator("#menu-you summary").click();page.locator("#settings-link").click();page.locator("#scan").click()
             expect(page.locator("#settings-status")).to_contain_text("could not be read")
             assert page.request.get(url+"/api/media").json()["total"]==2
             (root/"moved").rename(media)

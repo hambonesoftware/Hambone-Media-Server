@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             page.on("dialog",lambda d:d.accept())
             # Explicit provider fixture; no outgoing third-party network call.
             provider={"enabled":False,"configured":False,"provider":"TMDB","attribution":"TMDB fixture"}
-            provider_payloads=[];match_requests=[];pending=[];auto_requests=[]
+            provider_payloads=[];match_requests=[];job_requests=[];job={"running":False,"asked":False}
             def fixture_provider(route):
                 if route.request.method=="PUT":
                     payload=route.request.post_data_json
@@ -79,12 +79,16 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             def fixture_match(route):
                 match_requests.append(route.request.post_data_json)
                 route.fulfill(status=200,json={"matched":True})
-            def fixture_auto(route):
-                auto_requests.append(route.request.post_data_json);pending.append(route)
+            def fixture_status(route):
+                action=route.request.url.rsplit("/",1)[-1]
+                if action!="status":job_requests.append(action);job.update(running=action=="start")
+                attention=[{"id":family_id,"title":"Family Film","reason":"Several titles fit. Choose the right one."}] if job["asked"] else []
+                if job["running"]:job["asked"]=True
+                route.fulfill(status=200,json={"enabled":provider["enabled"],"job":{"running":job["running"],"stopping":False,"total":2,"checked":1,"matched":0,"current":"Family Film","error":None,"last_finished":None},"movies":{"total":2,"done":0,"attention":len(attention),"waiting":2-len(attention)},"shows":{"total":0,"done":0,"attention":0,"waiting":0},"attention":attention})
             page.route("**/api/admin/metadata/provider",fixture_provider)
             page.route("**/api/admin/media/*/metadata/search",fixture_search)
             page.route("**/api/admin/media/*/metadata/match",fixture_match)
-            page.route("**/api/admin/metadata/auto",fixture_auto)
+            for action in ("status","start","stop"):page.route("**/api/admin/metadata/"+action,fixture_status)
             def login(pg,name,password):
                 pg.goto(base);pg.locator("#username").fill(name);pg.locator("#password").fill(password);pg.get_by_role("button",name="Sign in",exact=True).click()
                 expect(pg.locator("#dashboard")).to_be_visible()
@@ -147,23 +151,23 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             # pending batch. The browser never receives the fixture credential back.
             nav(page,"#settings-link") if page.locator("#settings-panel").is_hidden() else None
             if page.locator("#admin-panel").get_attribute("open") is None:page.locator("#admin-panel summary").click()
-            expect(page.locator("#provider-panel")).to_be_visible()
+            expect(page.locator("#open-artwork")).to_be_visible()
             if "encoder_active" in page.request.get(base+"/api/admin/diagnostics").json():
                 expect(page.locator("#resource-status")).to_be_visible()
                 expect(page.locator("#resource-status")).to_contain_text("Encoder")
                 expect(page.locator("#resource-status")).to_contain_text("Adaptive streams")
                 expect(page.locator("#resource-status")).to_contain_text("Downloads")
+            page.locator("#open-artwork").click()
             assert page.locator("#provider-token").get_attribute("type")=="password"
             page.locator("#provider-token").fill("fixture-only-local-token")
-            page.get_by_role("button",name="Enable metadata & artwork").click()
-            expect(page.locator("#provider-state")).to_have_text("Metadata provider enabled.")
+            page.get_by_role("button",name="Save key and download").click()
+            expect(page.locator("#artwork-movies")).to_have_text("0 of 2 movies done")
             assert provider_payloads[-1]=={"enabled":True,"token":"fixture-only-local-token"}
             expect(page.locator("#provider-token")).to_have_value("")
-            page.locator("#provider-auto").click();eventually(page,lambda:len(pending)==1,"fixture auto request")
-            page.locator("#provider-stop").click()
-            pending.pop().fulfill(status=200,json={"results":[{"media_id":family_id,"title":"Family Film","status":"ambiguous","candidates":[{"id":102,"title":"Fixture Two","year":2024,"overview":"Ambiguous"}]}],"processed_count":1,"attempted_count":1,"remaining":1,"has_more":True,"provider_error":None})
-            expect(page.locator("#provider-progress")).to_contain_text("Stopped")
-            assert len(auto_requests)==1
+            page.locator("#provider-auto").click();expect(page.locator("#provider-progress")).to_contain_text("Downloading Family Film")
+            page.locator("#provider-stop").click();expect(page.locator("#provider-stop")).to_be_hidden()
+            expect(page.locator("#artwork-attention-title")).to_have_text("1 title needs your help")
+            assert job_requests==["start","stop"]
             capture(page,"desktop-provider-review-1440")
             page.locator("#settings-close").click();all_media(page)
             card(page,"Family Film").get_by_role("button",name="Details for Family Film").click();detail.locator("summary").click()
@@ -171,9 +175,10 @@ with tempfile.TemporaryDirectory(prefix="hms-family-browser-") as td:
             expect(detail.get_by_text("Fixture Two (2024)",exact=True)).to_be_visible()
             detail.locator(".account").filter(has_text="Fixture Two").get_by_role("button",name="Approve this match").click()
             expect(detail).to_be_hidden();assert match_requests==[{"tmdb_id":102}]
-            nav(page,"#settings-link");page.get_by_role("button",name="Disable provider").click()
-            expect(page.locator("#provider-state")).to_have_text("Metadata provider disabled.")
+            nav(page,"#artwork-link");page.locator("#provider-disable").is_visible() or page.locator("#provider-key summary").click();page.get_by_role("button",name="Remove key").click()
+            expect(page.locator("#provider-state")).to_contain_text("Add your free TMDB key")
             assert provider_payloads[-1]=={"enabled":False}
+            nav(page,"#settings-link")
             # Real account creation and restriction. No token or provider fixture is
             # involved in the access, ratings, local sessions or password paths.
             expect(page.locator("#viewer-restricted")).to_be_checked()

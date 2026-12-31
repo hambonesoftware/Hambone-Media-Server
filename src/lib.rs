@@ -5,6 +5,7 @@ mod embedded;
 mod grouping;
 pub mod gui_setup;
 mod hls;
+mod home;
 mod lan_cert;
 mod management;
 mod nfo;
@@ -300,6 +301,7 @@ fn open_database(path: &Path) -> anyhow::Result<Connection> {
     catalog::register_kind(&conn)?;
     grouping::register(&conn)?;
     tmdb::migrate(&conn)?;
+    home::migrate(&conn)?;
     management::migrate_sessions(&conn)?;
     Ok(conn)
 }
@@ -779,6 +781,10 @@ fn router_with_security(state: AppState, policy: security::Security) -> Router {
         .route("/api/admin/media/{id}/metadata/search",post(tmdb::search_item))
         .route("/api/admin/media/{id}/metadata/match",post(tmdb::match_item))
         .route("/api/admin/metadata/auto",post(tmdb::auto_match))
+        .route("/api/admin/metadata/status",get(tmdb::job_status))
+        .route("/api/admin/metadata/start",post(tmdb::job_start))
+        .route("/api/admin/metadata/stop",post(tmdb::job_stop))
+        .route("/api/home",get(home::get).put(home::put).delete(home::reset))
         .route("/api/hls/capabilities",get(hls::capabilities))
         .route("/api/media/{id}/hls",post(hls::start))
         .route("/api/hls/{id}",get(hls::status).delete(hls::cancel))

@@ -8,31 +8,41 @@ settings ([official authentication documentation](https://developer.themoviedb.o
 No shared token is bundled. Never put a token into GitHub, an email, or a
 public Pages site.
 
-In the local server's administrator dashboard, enable the optional TMDB
-provider and enter the read token. The server stores it only in a private
-local file `tmdb-read-token` in its data directory (LocalAppData on the
-standard HMS installation); it is not in SQLite backups, responses or
-application logs. Protect that directory with your own OS account permissions.
-Disabling removes the credential and stops future provider lookups.
-Previously matched metadata and bounded artwork remain locally available.
-No external queries occur on startup or ordinary filesystem scan.
+On the server's web page, open **You > Posters & details**, paste the token and
+choose **Save key and download**. TMDB's older 32-character API key works too. The
+server checks the key with TMDB first and says so if it is refused. The key is
+stored only in a private local file, `tmdb-read-token`, in the data directory
+(LocalAppData on the standard HMS installation); it is not in SQLite backups,
+responses or application logs. Removing it stops future lookups and keeps the
+metadata and artwork already downloaded.
 
-After scanning media, choose **automatic match** or look up an individual
-movie and approve a candidate. Search sends only a normalized media filename
-title and optional four-digit year, not a filesystem path, account details,
-library location or media bytes. TMDB inevitably sees the query and network
-connection from the PC; use this only for movie libraries you are comfortable
-matching. Automatic matching skips existing local metadata, already-matched
-items, excluded file types and files without a recognizable year. Only a
-unique exact normalized title **and year**, on a complete search result page,
-is automatically accepted; the details response must agree. A manual
-approval may choose a candidate from a fresh search. Strict single-episode filenames such as `Show Name (2020) S01E02.mp4` in TV or mixed libraries also match: search returns a series candidate, then the official episode endpoint verifies the exact season and episode. Automatic TV matching requires the unique exact series name and first-air year; filenames without the series year require manual approval. No multi-episode or alternate numbering is guessed. Music and personal-photo matching are not supported.
+## What happens then
 
-For sample naming use `Example Movie (2020).mp4` or `Example Series (2020) S01E02.mp4`. Each explicit batch
-makes at most 10 movie/episode match attempts and scans up to 200 local candidate
-rows. Unmatched/ambiguous/skipped results are deferred by the default
-batch for 24 hours so the next batch can progress; the response reports processed/attempted counts, remaining candidates and provider errors. User-initiated repeated batches stop when remaining reaches zero, no progress occurs, or a provider error arrives. Explicitly selecting
-the movie remains possible. No title is uploaded from a public client.
+Downloading runs on the server, starting when the key is saved and again after
+every library scan, so the page can be closed. **Posters & details** shows live
+how many movies and TV episodes are done, what is being downloaded, and which
+titles need help. It can be stopped, and unmatched titles can be tried again.
+Without a key the server never contacts TMDB.
+
+A search sends only a title, a year and, for TV, season and episode numbers. It
+never sends a file, path, account detail or library location. TMDB inevitably
+sees the network connection from the PC.
+
+Titles are read from the file name, then from the folder around it
+(`Heat (1995)/movie.mkv`, `Show Name/Season 1/S01E02.mkv`), and local JSON/NFO
+details take precedence over both. A title is accepted automatically only when
+the name is the same apart from case, accents, spacing and punctuation, and:
+
+- the year agrees, or is one year off when no exact year exists; or
+- there is no year in the name and only one title fits, or one is clearly far
+  better known than the others (ten times the votes, and at least 50).
+
+Everything else is listed under **titles need your help**, with the reason and a
+search box. Unmatched titles are tried again automatically after seven days.
+Multi-episode files and alternate numbering are not guessed. Music and personal
+photos are not looked up.
+
+`Example Movie (2020).mp4` and `Example Series (2020) S01E02.mp4` match best.
 
 ## Metadata, provenance, ratings
 
@@ -53,16 +63,15 @@ Cached artwork and backdrop also recheck the same item permissions.
 ## Posters and backdrops
 
 After approval, the server attempts poster and backdrop retrieval from
-TMDB's HTTPS image CDN using validated relative image paths and sizes
-confirmed by its configuration API. No arbitrary URLs, redirects, proxy,
-SVG artwork or web-scraping requests; the token is used only for the official
-JSON API, never the image CDN. Images must pass JPEG/PNG signature,
-dimension and MIME checks, with a 2 MiB cap per image and 64 MiB logical
-SQLite artwork-cache cap. Oldest cached images are removed when the cap is
-exceeded (metadata stays); re-match manually to retrieve them again.
-Network responses are bounded to 8 seconds per request and metadata
-JSON to 1 MiB. Existing adjacent local poster images take precedence;
-a failed artwork download does not invalidate the metadata match.
+TMDB's HTTPS image CDN using validated relative image paths. No arbitrary
+URLs, redirects, proxy, SVG artwork or web scraping; the token is used only for
+the official JSON API, never the image CDN. Images must pass JPEG/PNG signature,
+dimension and MIME checks, with a 2 MiB cap per image and a 1 GiB logical SQLite
+artwork cap. The oldest images are removed when the cap is exceeded (metadata
+stays). Requests are bounded to 20 seconds and metadata JSON to 1 MiB. A request
+that fails is retried three times. If TMDB or its image CDN stays unreachable the
+download stops, says why, and carries on after the next scan, so a title is never
+recorded as done with its poster missing. Local poster images take precedence.
 
 See official [movie search](https://developer.themoviedb.org/reference/search-movie),
 [movie details](https://developer.themoviedb.org/reference/movie-details),
@@ -79,7 +88,8 @@ Its official blue-short SVG is preserved unmodified in `web/vendor/tmdb-logo.svg
 The same logo is rasterized with original colors/aspect in `tmdb-logo.png`
 for safe offline same-origin display.
 
-Tests run actual authenticated HTTP routes using a compile-test-only mocked
-provider; no genuine token or live metadata API request is used. Online
+Tests use a compile-test-only mocked provider and, in debug builds only, a
+loopback stand-in for TMDB (`HAMBONE_TMDB_TEST_PORT`); no genuine token or live
+metadata API request is used. Online
 provider configuration and real artwork availability require your own
 explicit opt-in token.
